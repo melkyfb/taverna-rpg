@@ -8,4 +8,5 @@
 !web/*.json
 !web/*.html
 !web/*.tsx
+!web/*.ts
 !web/*.css

@@ -71,7 +71,8 @@ export type Roll = Plan & {
 };
 export type Room = {
   id: string;
-  item: string;
+  item: string | null;
+  config: import("./Library").Config | null;
   version: number;
   held: boolean;
   sheet: Sheet | null;
@@ -125,7 +126,13 @@ const conditions = (s: Sheet) =>
 
 export function Character({ room, send }: { room: Room; send: Command }) {
   const old = room.sheet;
-  const [s, set] = useState(old || empty());
+  const [s, set] = useState(
+    old || {
+      ...empty(room.config?.system),
+      name:
+        room.config?.participants.find((p) => p.role === "player")?.name || "",
+    },
+  );
   const d = s.system === "D20";
   function save() {
     const changes = old
@@ -154,7 +161,7 @@ export function Character({ room, send }: { room: Room; send: Command }) {
     >
       <small>PERSONAGEM　/　{s.system}</small>
       <h2>{old ? old.name : "Criar personagem"}</h2>
-      {!old && (
+      {!old && !room.config && (
         <>
           <div className="line">
             {["D20", "2D6"].map((system) => (
