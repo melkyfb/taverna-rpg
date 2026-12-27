@@ -10,6 +10,15 @@ Essa é a pergunta central da Taverna. O projeto explora como dar continuidade a
 
 Primeira cena executável. Pegue a chave e recarregue a página para conferir o inventário. A narrativa desta cena é fixa. O Mestre de IA e os demais componentes do diagrama são etapas futuras.
 
+### Experimente a ficha e os dados
+
+1. Pegue a chave e abra **Ficha**. Escolha D20 clássico ou Narrativo 2D6, preencha nome e papel e salve. O sistema fica fixo para essa mesa.
+2. Na **Mesa**, investigue a porta. Antes de preparar, confira as chances e os ajustes. No D20, uma habilidade aplicável concede vantagem. Uma desvantagem da cena pode anulá-la.
+3. Escolha **Preparar teste** e recarregue a página. O servidor guarda a conta e as faces. Selecione **Retomar teste** e **Rolar** para revelar o resultado com a consequência.
+4. Consulte o **Histórico**. Edite a ficha e confirme que o cálculo anterior continua intacto. A aba **Dados** também oferece dados avulsos sem ficha.
+
+Uma mesa existente conserva a chave e recebe a ficha ao primeiro salvamento. O modelo de dados é atualizado automaticamente ao iniciar a API. Faça backup do volume antes de testar uma atualização. Não use a versão anterior da API para reproduzir os novos eventos.
+
 ### Executar com Docker Compose
 
 Na raiz do projeto, use Docker com Compose v2 e crie o arquivo local apenas na primeira execução.
@@ -34,7 +43,7 @@ A API serve a interface pelo mesmo endereço. O worker é uma tarefa Tokio no me
 
 ### Verificar
 
-Com a mesa ligada, rode `python3 tests/check.py`. O teste cria campanhas sintéticas e confere concorrência, repetição e reconstrução. Para os testes Rust, use `cargo test`. O teste de reserva exige uma base descartável isolada em TEST_DATABASE_URL, sem outro worker, e `cargo test -- --include-ignored`.
+Com a mesa ligada, rode `python3 -B tests/rolls.py`. O teste cria campanhas sintéticas e confere concorrência, repetição e reconstrução. Para os testes Rust, use `cargo test`. O teste de reserva exige uma base descartável isolada em TEST_DATABASE_URL, sem outro worker, e `cargo test -- --include-ignored`.
 
 [Conheça o fluxo de uma jogada e os testes previstos](docs/arquitetura.md)
 

@@ -66,11 +66,15 @@ async fn create(State(pool): State<PgPool>, h: HeaderMap) -> Result<(S, Json<Val
     Ok((S::CREATED, view(c, i, 1, false)))
 }
 fn view(c: Id, i: Id, v: i64, held: bool) -> Json<Value> {
-    Json(json!({"id":c,"item":i,"version":v,"held":held}))
+    Json(json!({"id":c,"item":i,"version":v,"held":held,"sheet":null,"history":[]}))
 }
 async fn show(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> Reply {
-    let (i,v,held):(Id,i64,bool)=query_as("select item, version, actor is not null from campaigns join custody on c=id where id=$1 and owner=$2").bind(c).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
-    Ok(view(c, i, v, held))
+    let state=query_scalar("select jsonb_build_object('id',m.id,'item',k.item,'version',m.version,
+    'held',k.actor is not null,'sheet',s.body,'history',coalesce(
+    (select jsonb_agg(payload order by seq) from events where c=m.id and kind in ('sheet','roll')),'[]'))
+    from campaigns m join custody k on k.c=m.id left join sheets s on s.c=m.id
+    where m.id=$1 and m.owner=$2").bind(c).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
+    Ok(Json(state))
 }
 async fn replay(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> Reply {
     let rows:Vec<(i64,String,Value,i32,i64)>=query_as("select seq,kind,payload,schema_version,version from events join campaigns on c=id where c=$1 and owner=$2 order by seq").bind(c).bind(owner(&h)?).fetch_all(&pool).await.map_err(db)?;
@@ -81,14 +85,25 @@ async fn replay(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> 
         return Err(S::CONFLICT);
     }
     let item = serde_json::from_value(initial["item"].clone()).map_err(|_| S::CONFLICT)?;
-    let mut held = false;
+    let mut state = view(c, item, *v, false).0;
+    let mut history = vec![];
     for (n, (seq, k, data, s, _)) in rows.iter().enumerate().skip(1) {
-        if *seq != n as i64 + 1 || *s != 1 || k != "taken" || data != initial || held {
+        if *seq != n as i64 + 1 || *s != 1 {
             return Err(S::CONFLICT);
         }
-        held = true;
+        match k.as_str() {
+            "taken" if data == initial && state["held"] == false => state["held"] = json!(true),
+            "sheet" | "roll" => {
+                if k == "sheet" {
+                    state["sheet"] = data["sheet"].clone()
+                }
+                history.push(data);
+            }
+            _ => return Err(S::CONFLICT),
+        }
     }
-    Ok(view(c, item, *v, held))
+    state["history"] = json!(history);
+    Ok(Json(state))
 }
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +145,9 @@ async fn submit(
         }
         return Ok((S::ACCEPTED, receipt(id, s)));
     }
+    if commands::blocked(&mut t, c).await? {
+        return Err(S::CONFLICT);
+    }
     let n=query("insert into requests(c,id,item,expected,fingerprint) select c,$2,id,$4,$5 from items where c=$1 and id=$3").bind(c).bind(id).bind(a.item_id).bind(a.expected_version).bind(hash).execute(&mut *t).await.map_err(db)?.rows_affected();
     if n == 0 {
         return Err(S::NOT_FOUND);
@@ -141,6 +159,7 @@ async fn status(State(pool): State<PgPool>, h: HeaderMap, Path((c, id)): Path<(I
     let s=query_scalar("select status from requests r join campaigns m on m.id=r.c where r.c=$1 and r.id=$2 and owner=$3").bind(c).bind(id).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
     Ok(receipt(id, s))
 }
+mod commands;
 mod worker;
 #[tokio::main]
 async fn main() {
@@ -169,6 +188,9 @@ async fn main() {
         .route("/api/campaigns/{c}/actions", post(submit))
         .route("/api/campaigns/{c}/requests/{id}", get(status))
         .route("/api/campaigns/{c}/replay", get(replay))
+        .route("/api/campaigns/{c}/commands", post(commands::apply))
+        .route("/api/campaigns/{c}/preview", post(commands::preview))
+        .route("/api/campaigns/{c}/pending", get(commands::pending))
         .fallback_service(tower_http::services::ServeDir::new("web/dist"))
         .with_state(pool);
     let listener =
