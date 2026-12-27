@@ -6,7 +6,35 @@
 
 Essa é a pergunta central da Taverna. O projeto explora como dar continuidade a uma história gerada por IA sem entregar segredos a quem nunca os descobriu. O jogador escolhe o que fazer, o Mestre propõe consequências e o motor de regras valida o que muda no mundo.
 
-**Estágio atual** · Projeto de portfólio em fase de arquitetura. Ainda não há versão jogável. O primeiro marco é completar uma jogada local e retomar a campanha após reiniciar os serviços.
+## A Chave da Taverna
+
+Primeira cena executável. Pegue a chave e recarregue a página para conferir o inventário. A narrativa desta cena é fixa. O Mestre de IA e os demais componentes do diagrama são etapas futuras.
+
+### Executar com Docker Compose
+
+Na raiz do projeto, use Docker com Compose v2 e crie o arquivo local apenas na primeira execução.
+
+```sh
+test -f .env || (umask 077 && printf 'DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env)
+docker compose up --build -d
+```
+
+Abra [a mesa local](http://127.0.0.1:8080). Para parar, use `docker compose down`. Preserve o volume do PostgreSQL e o arquivo .env. A identidade local fica no navegador. Limpar os dados do site perde o acesso à mesa. Uma nova mesa não apaga a anterior, mas ainda não há seletor de campanhas.
+
+### Executar diretamente para desenvolvimento
+
+Com Node 22.16+, Rust estável recente e PostgreSQL local vazio em uma base dedicada, defina DATABASE_URL e execute na raiz:
+
+```sh
+(cd web && npm ci && npm run build)
+cargo run --locked
+```
+
+A API serve a interface pelo mesmo endereço. O worker é uma tarefa Tokio no mesmo processo. Para esta única ação, a linha de pedido também guarda a reserva do trabalho e cada versão gera um evento. A consulta de resultado usa polling. A demo não exige modelos, cache nem credenciais externas. Use apenas no computador local. A autenticação é experimental.
+
+### Verificar
+
+Com a mesa ligada, rode `python3 tests/check.py`. O teste cria campanhas sintéticas e confere concorrência, repetição e reconstrução. Para os testes Rust, use `cargo test`. O teste de reserva exige uma base descartável isolada em TEST_DATABASE_URL, sem outro worker, e `cargo test -- --include-ignored`.
 
 [Conheça o fluxo de uma jogada e os testes previstos](docs/arquitetura.md)
 
@@ -32,8 +60,8 @@ flowchart LR
 ## Roadmap
 
 - [x] Definir a arquitetura local e o papel dos agentes.
-- [ ] Criar uma campanha e concluir uma jogada com o modelo simulado.
-- [ ] Retomar a mesa após uma interrupção sem repetir efeitos.
+- [x] Criar uma campanha e concluir a transferência determinística da chave.
+- [x] Retomar a mesa após uma interrupção sem repetir efeitos.
 - [ ] Integrar modelos configuráveis e validar a memória de cada personagem.
 - [ ] Publicar uma demonstração jogável com uma aventura curta.
 

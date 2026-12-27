@@ -1,0 +1,11 @@
+**
+!Cargo.toml
+!Cargo.lock
+!schema.sql
+!src/
+!src/*.rs
+!web/
+!web/*.json
+!web/*.html
+!web/*.tsx
+!web/*.css
