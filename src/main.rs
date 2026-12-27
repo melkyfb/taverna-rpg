@@ -1,0 +1,179 @@
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode as S},
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, query, query_as, query_scalar};
+use std::time::Duration;
+use uuid::Uuid as Id;
+
+type Reply = Result<Json<Value>, S>;
+fn db(e: sqlx::Error) -> S {
+    eprintln!("database: {e}");
+    S::INTERNAL_SERVER_ERROR
+}
+fn owner(h: &HeaderMap) -> Result<Id, S> {
+    h.get("x-session")
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .ok_or(S::UNAUTHORIZED)
+}
+async fn create(State(pool): State<PgPool>, h: HeaderMap) -> Result<(S, Json<Value>), S> {
+    let o = owner(&h)?;
+    let [c, r, a, i] = std::array::from_fn(|_| Id::new_v4());
+    let mut t = pool.begin().await.map_err(db)?;
+    query("insert into campaigns(id,owner) values($1,$2)")
+        .bind(c)
+        .bind(o)
+        .execute(&mut *t)
+        .await
+        .map_err(db)?;
+    query("insert into rooms values($1,$2)")
+        .bind(c)
+        .bind(r)
+        .execute(&mut *t)
+        .await
+        .map_err(db)?;
+    query("insert into actors values($1,$2,$3)")
+        .bind(c)
+        .bind(a)
+        .bind(r)
+        .execute(&mut *t)
+        .await
+        .map_err(db)?;
+    query("insert into items values($1,$2)")
+        .bind(c)
+        .bind(i)
+        .execute(&mut *t)
+        .await
+        .map_err(db)?;
+    query("insert into custody values($1,$2,$3,null)")
+        .bind(c)
+        .bind(i)
+        .bind(r)
+        .execute(&mut *t)
+        .await
+        .map_err(db)?;
+    query("insert into events(c,seq,kind,payload) values($1,1,'created',$2)")
+        .bind(c)
+        .bind(json!({"room":r,"actor":a,"item":i}))
+        .execute(&mut *t)
+        .await
+        .map_err(db)?;
+    t.commit().await.map_err(db)?;
+    Ok((S::CREATED, view(c, i, 1, false)))
+}
+fn view(c: Id, i: Id, v: i64, held: bool) -> Json<Value> {
+    Json(json!({"id":c,"item":i,"version":v,"held":held}))
+}
+async fn show(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> Reply {
+    let (i,v,held):(Id,i64,bool)=query_as("select item, version, actor is not null from campaigns join custody on c=id where id=$1 and owner=$2").bind(c).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
+    Ok(view(c, i, v, held))
+}
+async fn replay(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> Reply {
+    let rows:Vec<(i64,String,Value,i32,i64)>=query_as("select seq,kind,payload,schema_version,version from events join campaigns on c=id where c=$1 and owner=$2 order by seq").bind(c).bind(owner(&h)?).fetch_all(&pool).await.map_err(db)?;
+    let Some((1, k, initial, 1, v)) = rows.first() else {
+        return Err(S::NOT_FOUND);
+    };
+    if k != "created" || *v != rows.len() as i64 {
+        return Err(S::CONFLICT);
+    }
+    let item = serde_json::from_value(initial["item"].clone()).map_err(|_| S::CONFLICT)?;
+    let mut held = false;
+    for (n, (seq, k, data, s, _)) in rows.iter().enumerate().skip(1) {
+        if *seq != n as i64 + 1 || *s != 1 || k != "taken" || data != initial || held {
+            return Err(S::CONFLICT);
+        }
+        held = true;
+    }
+    Ok(view(c, item, *v, held))
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Take {
+    request_id: Id,
+    expected_version: i64,
+    item_id: Id,
+}
+fn receipt(id: Id, s: String) -> Json<Value> {
+    Json(json!({"request_id":id,"status":s}))
+}
+async fn submit(
+    State(pool): State<PgPool>,
+    h: HeaderMap,
+    Path(c): Path<Id>,
+    Json(a): Json<Take>,
+) -> Result<(S, Json<Value>), S> {
+    let hash = Sha256::digest(serde_json::to_vec(&a).unwrap()).to_vec();
+    let mut t = pool.begin().await.map_err(db)?;
+    query("select id from campaigns where id=$1 and owner=$2 for update")
+        .bind(c)
+        .bind(owner(&h)?)
+        .fetch_optional(&mut *t)
+        .await
+        .map_err(db)?
+        .ok_or(S::NOT_FOUND)?;
+    let id = a.request_id;
+    if let Some((s, f)) = query_as::<_, (String, Vec<u8>)>(
+        "select status,fingerprint from requests where c=$1 and id=$2",
+    )
+    .bind(c)
+    .bind(id)
+    .fetch_optional(&mut *t)
+    .await
+    .map_err(db)?
+    {
+        if f != hash {
+            return Err(S::CONFLICT);
+        }
+        return Ok((S::ACCEPTED, receipt(id, s)));
+    }
+    let n=query("insert into requests(c,id,item,expected,fingerprint) select c,$2,id,$4,$5 from items where c=$1 and id=$3").bind(c).bind(id).bind(a.item_id).bind(a.expected_version).bind(hash).execute(&mut *t).await.map_err(db)?.rows_affected();
+    if n == 0 {
+        return Err(S::NOT_FOUND);
+    }
+    t.commit().await.map_err(db)?;
+    Ok((S::ACCEPTED, receipt(id, "pending".into())))
+}
+async fn status(State(pool): State<PgPool>, h: HeaderMap, Path((c, id)): Path<(Id, Id)>) -> Reply {
+    let s=query_scalar("select status from requests r join campaigns m on m.id=r.c where r.c=$1 and r.id=$2 and owner=$3").bind(c).bind(id).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
+    Ok(receipt(id, s))
+}
+mod worker;
+#[tokio::main]
+async fn main() {
+    let pool = PgPool::connect(&std::env::var("DATABASE_URL").expect("DATABASE_URL"))
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../schema.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let p = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            match worker::step(&p).await {
+                Ok(true) => continue,
+                Err(e) => eprintln!("worker: {e}"),
+                _ => {}
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let app = Router::new()
+        .route("/api/health", get(|| async { Json(json!({"ready":true})) }))
+        .route("/api/campaigns", post(create))
+        .route("/api/campaigns/{c}", get(show))
+        .route("/api/campaigns/{c}/actions", post(submit))
+        .route("/api/campaigns/{c}/requests/{id}", get(status))
+        .route("/api/campaigns/{c}/replay", get(replay))
+        .fallback_service(tower_http::services::ServeDir::new("web/dist"))
+        .with_state(pool);
+    let listener =
+        tokio::net::TcpListener::bind(std::env::var("BIND").unwrap_or("127.0.0.1:8080".into()))
+            .await
+            .unwrap();
+    axum::serve(listener, app).await.unwrap();
+}

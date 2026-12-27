@@ -1,0 +1,11 @@
+http:
+  routers:
+    mesa:
+      rule: PathPrefix(`/`)
+      service: mesa
+      entryPoints: [web]
+  services:
+    mesa:
+      loadBalancer:
+        servers:
+          - url: http://app:8080
