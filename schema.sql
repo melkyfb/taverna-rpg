@@ -21,3 +21,18 @@ CREATE OR REPLACE FUNCTION protect_history() RETURNS trigger LANGUAGE plpgsql AS
 BEGIN RAISE EXCEPTION 'append only'; END $$;
 CREATE OR REPLACE TRIGGER protect_history BEFORE UPDATE OR DELETE ON events
  FOR EACH STATEMENT EXECUTE FUNCTION protect_history();
+
+-- PR #2: an old campaign remains playable without a sheet.
+CREATE TABLE IF NOT EXISTS sheets(
+ c uuid PRIMARY KEY, actor uuid NOT NULL, body jsonb NOT NULL,
+ FOREIGN KEY(c,actor) REFERENCES actors);
+CREATE TABLE IF NOT EXISTS commands(
+ c uuid REFERENCES campaigns, id uuid, body jsonb NOT NULL, response jsonb NOT NULL,
+ PRIMARY KEY(c,id));
+CREATE TABLE IF NOT EXISTS rolls(
+ c uuid REFERENCES campaigns, id uuid, plan jsonb NOT NULL, result jsonb NOT NULL,
+ revealed_at timestamptz, PRIMARY KEY(c,id),
+ FOREIGN KEY(c,id) REFERENCES commands DEFERRABLE INITIALLY DEFERRED);
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_roll ON rolls(c) WHERE revealed_at IS NULL;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS command_id uuid;
+CREATE UNIQUE INDEX IF NOT EXISTS event_command ON events(c,command_id);

@@ -8,3 +8,4 @@ fn custody() {
 pub fn can_take(present: bool, held: bool) -> bool {
     present && !held
 }
+pub mod dice;
