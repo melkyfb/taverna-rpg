@@ -1,0 +1,24 @@
+# Configuração local e credenciais
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+acme.json
+
+# Builds e dependências
+target/
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+
+# Campanhas, volumes e modelos locais
+/data/
+/volumes/
+/backups/
+/models/
+*.dump
+*.gguf
