@@ -36,3 +36,13 @@ CREATE TABLE IF NOT EXISTS rolls(
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_roll ON rolls(c) WHERE revealed_at IS NULL;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS command_id uuid;
 CREATE UNIQUE INDEX IF NOT EXISTS event_command ON events(c,command_id);
+
+-- Legacy rows stay demonstrations. No invented location for the first actor.
+ALTER TABLE actors ALTER COLUMN room DROP NOT NULL;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS config jsonb;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS opened timestamptz;
+CREATE INDEX IF NOT EXISTS library ON campaigns(owner, opened DESC NULLS LAST, id);
+CREATE TABLE IF NOT EXISTS creations(
+ owner uuid, request_id uuid, body jsonb NOT NULL, campaign uuid NOT NULL UNIQUE,
+ PRIMARY KEY(owner,request_id),
+ FOREIGN KEY(campaign) REFERENCES campaigns(id) DEFERRABLE INITIALLY DEFERRED);

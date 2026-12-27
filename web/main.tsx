@@ -10,28 +10,39 @@ import {
   type Pending,
   type Roll,
 } from "./Panels";
+import { api } from "./api";
+import { Library, Details, leave, useDraft } from "./Library";
 const store = localStorage;
-const owner = (store.session ||= crypto.randomUUID());
-async function api(path: string, body?: object) {
-  const r = await fetch("/api/campaigns" + path, {
-    method: body ? "POST" : "GET",
-    headers: { "X-Session": owner, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
-  });
-  if (!r.ok) throw Error(String(r.status));
-  return r.json();
-}
-function Table() {
+function Table({
+  table,
+  details,
+  dirty,
+  edit,
+}: {
+  table: string;
+  details: boolean;
+  dirty: boolean;
+  edit: (v: boolean) => void;
+}) {
   const [room, set] = useState<Room>();
   const [error, fail] = useState(false);
   const [busy, lock] = useState(true);
-  const [tab, go] = useState("Mesa");
+  const [tab, go] = useState(details ? "Detalhes" : "Mesa");
   const [pending, resume] = useState<Pending | null>(null);
   const [result, show] = useState<Roll>();
   const [door, investigate] = useState(false);
   const [message, warn] = useState("");
   function open(name: string, scene = false) {
+    if (name === tab && (name === "Ficha" || name === "Detalhes")) return;
+    if (!leave(dirty)) return;
+    edit(false);
+    if (location.hash.endsWith("/detalhes") !== (name === "Detalhes")) {
+      history.replaceState(
+        null,
+        "",
+        "#/mesa/" + table + (name === "Detalhes" ? "/detalhes" : ""),
+      );
+    }
     investigate(scene);
     go(name);
     show(undefined);
@@ -60,8 +71,11 @@ function Table() {
       const response = await api(path + "/commands", JSON.parse(command));
       sessionStorage.removeItem(key);
       await refresh(path);
-      if (response.sheet) open("Mesa");
-      else {
+      edit(false);
+      if (response.sheet || response.person) {
+        go(response.sheet ? "Mesa" : "Detalhes");
+        warn(response.sheet ? "Ficha salva." : "Participante adicionado.");
+      } else {
         show(response.faces ? response : undefined);
         go("Dados");
       }
@@ -69,9 +83,22 @@ function Table() {
       if (e instanceof Error && ["409", "422", "400"].includes(e.message)) {
         sessionStorage.removeItem(key);
         if (e.message === "409") {
+          if (
+            dirty &&
+            !confirm(
+              "Outra ação mudou a mesa. Descartar suas alterações e recarregar?",
+            )
+          ) {
+            warn(
+              "Rascunho mantido. Copie suas alterações antes de recarregar.",
+            );
+            return;
+          }
           try {
+            edit(false);
             await refresh(path);
-            open("Mesa");
+            go("Mesa");
+            history.replaceState(null, "", "#/mesa/" + table);
           } catch {
             fail(true);
           }
@@ -82,15 +109,10 @@ function Table() {
       lock(false);
     }
   }
-  async function play(take = false, fresh = false) {
+  async function play(take = false) {
     lock(true);
     fail(false);
     try {
-      if (fresh || !(sessionStorage.table || store.table)) {
-        const created = await api("", {});
-        sessionStorage.table = store.table = created.id;
-      }
-      const table = (sessionStorage.table ||= store.table);
       const path = "/" + table;
       const key = "pending:" + table;
       if (take && room && !store[key])
@@ -110,7 +132,7 @@ function Table() {
         store.removeItem(key);
       }
       await refresh(path);
-      if (fresh) open("Mesa");
+
       if (sessionStorage["command:" + table]) {
         const pendingKey = "command:" + table;
         const response = await api(
@@ -129,9 +151,9 @@ function Table() {
       }
     } catch (e) {
       if (e instanceof Error && e.message === "409") {
-        store.removeItem("pending:" + sessionStorage.table);
+        store.removeItem("pending:" + table);
         try {
-          await refresh("/" + sessionStorage.table);
+          await refresh("/" + table);
           warn("Conclua o teste pendente.");
         } catch {
           fail(true);
@@ -142,6 +164,7 @@ function Table() {
     }
   }
   useEffect(() => {
+    void api("/" + table + "/open", {}).catch(() => {});
     void play();
   }, []);
   const held = room?.held;
@@ -149,11 +172,17 @@ function Table() {
     <main>
       <header>
         <b>✧　TAVERNA RPG</b>
-        <small>MESA SOLO</small>
+        <button
+          className="reset"
+          disabled={busy}
+          onClick={() => (location.hash = "")}
+        >
+          Minhas campanhas
+        </button>
       </header>
       {room && !error && (
         <nav>
-          {["Mesa", "Ficha", "Dados", "Histórico"].map((name) => (
+          {["Mesa", "Ficha", "Dados", "Histórico", "Detalhes"].map((name) => (
             <button
               aria-current={name === tab ? "page" : undefined}
               key={name}
@@ -168,11 +197,16 @@ function Table() {
       {message && <p role="alert">{message}</p>}
       {room && !error && tab !== "Mesa" ? (
         <fieldset
+          onChange={() => {
+            if (tab === "Ficha" || tab === "Detalhes") edit(true);
+          }}
           disabled={busy}
           key={room.id + room.version}
           className="panel"
         >
-          {tab === "Ficha" ? (
+          {tab === "Detalhes" ? (
+            <Details {...{ room, send, dirty: edit, blocked: !!pending }} />
+          ) : tab === "Ficha" ? (
             pending ? (
               <button onClick={() => open("Dados")}>Retomar teste</button>
             ) : (
@@ -184,6 +218,35 @@ function Table() {
             <Dice {...{ room, send, door, pending, api, result }} />
           )}
         </fieldset>
+      ) : error ? (
+        <section>
+          <p>Não foi possível abrir esta mesa.</p>
+          <button onClick={() => play()}>Tentar novamente</button>
+        </section>
+      ) : !room ? (
+        <p>Abrindo a mesa…</p>
+      ) : room.config ? (
+        <section className="adventure">
+          <small>
+            {room.config.genre}　/　{room.config.system}
+          </small>
+          <h1>{room.config.name}</h1>
+          {room.config.premise && <p>{room.config.premise}</p>}
+          <div className="line">
+            <strong>{room.sheet ? "Ficha pronta" : "Sem ficha"}</strong>
+            <span>Aventura ainda não preparada</span>
+          </div>
+          {pending ? (
+            <button onClick={() => open("Dados")}>Retomar teste</button>
+          ) : (
+            <button
+              disabled={busy}
+              onClick={() => open(room.sheet ? "Dados" : "Ficha")}
+            >
+              {room.sheet ? "Abrir dados" : "Criar ficha"}
+            </button>
+          )}
+        </section>
       ) : (
         <section>
           <div className="art">
@@ -202,17 +265,11 @@ function Table() {
           <small>CAPÍTULO I　 /　 SALÃO PRINCIPAL</small>
           <h1>A Chave da Taverna</h1>
           <p aria-live="polite">
-            {error
-              ? "A mesa não respondeu. Tente retomar a jogada."
-              : !room
-                ? "Abrindo a mesa…"
-                : held
-                  ? "Você guarda a chave de ferro. Na haste, três riscos lembram as marcas na porta do porão."
-                  : "Entre as tábuas do chão, algo brilha à luz da lareira. É uma chave de ferro."}
+            {held
+              ? "Você guarda a chave de ferro. Na haste, três riscos lembram as marcas na porta do porão."
+              : "Entre as tábuas do chão, algo brilha à luz da lareira. É uma chave de ferro."}
           </p>
-          {error ? (
-            <button onClick={() => play()}>Retomar jogada</button>
-          ) : pending ? (
+          {pending ? (
             <button disabled={busy} onClick={() => open("Dados")}>
               Retomar teste
             </button>
@@ -255,22 +312,47 @@ function Table() {
           <small>INVENTÁRIO</small>
           <div>{room ? (held ? "Chave de ferro" : "Vazio") : "—"}</div>
         </div>
-        <button
-          className="reset"
-          disabled={busy || !!pending}
-          onClick={() => {
-            if (
-              confirm(
-                "Iniciar outra mesa? A mesa atual ficará salva no banco, sem acesso pelo menu.",
-              )
-            )
-              play(false, true);
-          }}
-        >
-          Nova mesa
-        </button>
       </footer>
     </main>
   );
 }
-createRoot(document.getElementById("root")!).render(<Table />);
+function App() {
+  const [route, change] = useState(location.hash);
+  const [dirty, edit] = useState(false);
+  useDraft(dirty);
+  useEffect(() => {
+    const navigate = (event: HashChangeEvent) => {
+      if (!leave(dirty)) {
+        history.replaceState(null, "", event.oldURL);
+        return;
+      }
+      edit(false);
+      change(location.hash);
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", navigate);
+    return () => window.removeEventListener("hashchange", navigate);
+  }, [dirty, route]);
+  const match = route.match(/^#\/mesa\/([0-9a-f-]{36})(\/detalhes)?$/);
+  return match ? (
+    <Table
+      key={route}
+      table={match[1]}
+      details={!!match[2]}
+      dirty={dirty}
+      edit={edit}
+    />
+  ) : (
+    <Library
+      edit={edit}
+      created={(id) => {
+        edit(false);
+        const hash = "#/mesa/" + id;
+        history.pushState(null, "", hash);
+        change(hash);
+        window.scrollTo(0, 0);
+      }}
+    />
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

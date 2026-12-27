@@ -20,59 +20,16 @@ fn owner(h: &HeaderMap) -> Result<Id, S> {
         .and_then(|v| v.to_str().ok()?.parse().ok())
         .ok_or(S::UNAUTHORIZED)
 }
-async fn create(State(pool): State<PgPool>, h: HeaderMap) -> Result<(S, Json<Value>), S> {
-    let o = owner(&h)?;
-    let [c, r, a, i] = std::array::from_fn(|_| Id::new_v4());
-    let mut t = pool.begin().await.map_err(db)?;
-    query("insert into campaigns(id,owner) values($1,$2)")
-        .bind(c)
-        .bind(o)
-        .execute(&mut *t)
-        .await
-        .map_err(db)?;
-    query("insert into rooms values($1,$2)")
-        .bind(c)
-        .bind(r)
-        .execute(&mut *t)
-        .await
-        .map_err(db)?;
-    query("insert into actors values($1,$2,$3)")
-        .bind(c)
-        .bind(a)
-        .bind(r)
-        .execute(&mut *t)
-        .await
-        .map_err(db)?;
-    query("insert into items values($1,$2)")
-        .bind(c)
-        .bind(i)
-        .execute(&mut *t)
-        .await
-        .map_err(db)?;
-    query("insert into custody values($1,$2,$3,null)")
-        .bind(c)
-        .bind(i)
-        .bind(r)
-        .execute(&mut *t)
-        .await
-        .map_err(db)?;
-    query("insert into events(c,seq,kind,payload) values($1,1,'created',$2)")
-        .bind(c)
-        .bind(json!({"room":r,"actor":a,"item":i}))
-        .execute(&mut *t)
-        .await
-        .map_err(db)?;
-    t.commit().await.map_err(db)?;
-    Ok((S::CREATED, view(c, i, 1, false)))
-}
-fn view(c: Id, i: Id, v: i64, held: bool) -> Json<Value> {
-    Json(json!({"id":c,"item":i,"version":v,"held":held,"sheet":null,"history":[]}))
+fn view(c: Id, i: Option<Id>, v: i64, config: Option<Value>) -> Json<Value> {
+    Json(
+        json!({"id":c,"item":i,"config":config,"version":v,"held":false,"sheet":null,"history":[]}),
+    )
 }
 async fn show(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> Reply {
-    let state=query_scalar("select jsonb_build_object('id',m.id,'item',k.item,'version',m.version,
+    let state=query_scalar("select jsonb_build_object('id',m.id,'config',m.config,'item',k.item,'version',m.version,
     'held',k.actor is not null,'sheet',s.body,'history',coalesce(
     (select jsonb_agg(payload order by seq) from events where c=m.id and kind in ('sheet','roll')),'[]'))
-    from campaigns m join custody k on k.c=m.id left join sheets s on s.c=m.id
+    from campaigns m left join custody k on k.c=m.id left join sheets s on s.c=m.id
     where m.id=$1 and m.owner=$2").bind(c).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
     Ok(Json(state))
 }
@@ -81,18 +38,26 @@ async fn replay(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> 
     let Some((1, k, initial, 1, v)) = rows.first() else {
         return Err(S::NOT_FOUND);
     };
-    if k != "created" || *v != rows.len() as i64 {
+    if !matches!(k.as_str(), "created" | "configured") || *v != rows.len() as i64 {
         return Err(S::CONFLICT);
     }
     let item = serde_json::from_value(initial["item"].clone()).map_err(|_| S::CONFLICT)?;
-    let mut state = view(c, item, *v, false).0;
+    let real = k == "configured";
+    let config = real.then(|| initial["config"].clone());
+    let mut state = view(c, item, *v, config).0;
     let mut history = vec![];
     for (n, (seq, k, data, s, _)) in rows.iter().enumerate().skip(1) {
         if *seq != n as i64 + 1 || *s != 1 {
             return Err(S::CONFLICT);
         }
+        if real && matches!(k.as_str(), "sheet" | "participant") {
+            campaigns::project(&mut state["config"], k, data)?
+        }
         match k.as_str() {
-            "taken" if data == initial && state["held"] == false => state["held"] = json!(true),
+            "participant" if real => (),
+            "taken" if !real && data == initial && state["held"] == false => {
+                state["held"] = json!(true)
+            }
             "sheet" | "roll" => {
                 if k == "sheet" {
                     state["sheet"] = data["sheet"].clone()
@@ -123,7 +88,7 @@ async fn submit(
 ) -> Result<(S, Json<Value>), S> {
     let hash = Sha256::digest(serde_json::to_vec(&a).unwrap()).to_vec();
     let mut t = pool.begin().await.map_err(db)?;
-    query("select id from campaigns where id=$1 and owner=$2 for update")
+    query("select id from campaigns where id=$1 and owner=$2 and config is null for update")
         .bind(c)
         .bind(owner(&h)?)
         .fetch_optional(&mut *t)
@@ -159,6 +124,7 @@ async fn status(State(pool): State<PgPool>, h: HeaderMap, Path((c, id)): Path<(I
     let s=query_scalar("select status from requests r join campaigns m on m.id=r.c where r.c=$1 and r.id=$2 and owner=$3").bind(c).bind(id).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
     Ok(receipt(id, s))
 }
+mod campaigns;
 mod commands;
 mod worker;
 #[tokio::main]
@@ -183,7 +149,11 @@ async fn main() {
     });
     let app = Router::new()
         .route("/api/health", get(|| async { Json(json!({"ready":true})) }))
-        .route("/api/campaigns", post(create))
+        .route(
+            "/api/campaigns",
+            post(campaigns::create).get(campaigns::list),
+        )
+        .route("/api/campaigns/{c}/open", post(campaigns::opened))
         .route("/api/campaigns/{c}", get(show))
         .route("/api/campaigns/{c}/actions", post(submit))
         .route("/api/campaigns/{c}/requests/{id}", get(status))

@@ -1,0 +1,169 @@
+.library {
+  width: min(92%, 1010px);
+  padding-bottom: 72px;
+}
+.banner {
+  background: linear-gradient(120deg, #223e35, #233e35 40%, #364c3f);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border: 1px solid #81704b;
+}
+.banner > div {
+  padding: 34px 4%;
+}
+.banner h1 {
+  font-size: clamp(34px, 5vw, 54px);
+  margin: 10px 0 24px;
+}
+svg.coast {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 51%;
+  z-index: -1;
+  filter: none;
+}
+.library p {
+  margin: 14px 0 20px;
+  max-width: 650px;
+  font: 16px/1.6 system-ui;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr));
+  gap: 16px;
+  margin-top: 22px;
+}
+.card {
+  background: #192620;
+  border: 1px solid #455344;
+  border-top: 2px solid #c2a067;
+  padding: 24px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.card h3 {
+  border: 0;
+  padding: 0;
+  margin: 12px 0;
+  font-size: 28px;
+}
+.card .line {
+  margin: 22px 0 0;
+  gap: 24px;
+}
+.card a {
+  font: 600 15px system-ui;
+  color: #e8ca90;
+  text-underline-offset: 4px;
+}
+.card a + a {
+  color: #becdc5;
+  font-weight: 400;
+}
+.card small {
+  text-transform: uppercase;
+}
+.status,
+dt {
+  color: #b2c2b5;
+  font: 14px system-ui;
+}
+.sectionTitle {
+  border-top: 1px solid #445146;
+  margin-top: 36px;
+  padding-top: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.sectionTitle h2 {
+  font-size: 29px;
+  margin: 0;
+}
+textarea {
+  display: block;
+  width: 100%;
+  font: 16px system-ui;
+  background: #101a16;
+  color: #fff2d7;
+  border: 1px solid #57624e;
+  padding: 12px;
+  resize: vertical;
+  border-radius: 4px;
+}
+.library label {
+  margin: 12px 0;
+}
+.library .grid {
+  margin-bottom: 0;
+}
+.summary dl > div {
+  display: grid;
+  grid-template-columns: 118px 1fr;
+  border-bottom: 1px solid #384e44;
+  padding: 10px 0;
+  align-items: baseline;
+}
+.summary dd {
+  margin: 0;
+  white-space: pre-wrap;
+  min-width: 0;
+}
+.person {
+  border-left: 2px solid #81704b;
+  padding: 0 14px;
+  margin: 18px 0;
+}
+.adventure {
+  overflow-wrap: anywhere;
+}
+.adventure .line {
+  justify-content: center;
+  margin: 25px 0;
+}
+.adventure strong {
+  padding: 6px 10px;
+  font: 14px system-ui;
+}
+nav {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+@media (max-width: 720px) {
+  .banner > div {
+    padding: 24px 20px 112px;
+  }
+  svg.coast {
+    width: 72%;
+    max-width: 320px;
+  }
+  .library .two {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .library label {
+    margin: 7px 0;
+  }
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  nav button {
+    flex: 1;
+    font-size: 13px;
+  }
+  header .reset {
+    padding: 8px;
+    font-size: 13px;
+  }
+  .card {
+    padding: 16px;
+  }
+  .summary dl > div {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}

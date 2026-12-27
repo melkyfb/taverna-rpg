@@ -6,9 +6,15 @@
 
 Essa é a pergunta central da Taverna. O projeto explora como dar continuidade a uma história gerada por IA sem entregar segredos a quem nunca os descobriu. O jogador escolhe o que fazer, o Mestre propõe consequências e o motor de regras valida o que muda no mundo.
 
-## A Chave da Taverna
+## Biblioteca de campanhas
 
-Primeira cena executável. Pegue a chave e recarregue a página para conferir o inventário. A narrativa desta cena é fixa. O Mestre de IA e os demais componentes do diagrama são etapas futuras.
+Em **Nova campanha**, escolha o sistema, o público e a dificuldade. Defina o gênero e o tom, acrescente uma premissa e revise tudo antes de confirmar. Em **Detalhes**, você pode adicionar participantes. O primeiro jogador local é o protagonista e tem a única ficha jogável desta versão. Abra **Dados** para testar os atributos.
+
+As campanhas começam sem cena, itens ou história. A geração do dossiê do Mestre e a narração livre virão em etapas futuras. Nenhum modelo é chamado nesta versão. A biblioteca é vinculada ao perfil do navegador e ao endereço usado para acessar a mesa. Mantenha o mesmo endereço, inclusive o nome do host e a porta, para recuperar a sessão.
+
+## Demonstração · A Chave da Taverna
+
+Selecione **Nova demonstração** ou continue uma demonstração anterior. Pegue a chave e recarregue a página para conferir o inventário. A narrativa desta cena é fixa. O Mestre de IA e os demais componentes do diagrama são etapas futuras.
 
 ### Experimente a ficha e os dados
 
@@ -28,7 +34,7 @@ test -f .env || (umask 077 && printf 'DB_PASSWORD=%s\n' "$(openssl rand -hex 24)
 docker compose up --build -d
 ```
 
-Abra [a mesa local](http://127.0.0.1:8080). Para parar, use `docker compose down`. Preserve o volume do PostgreSQL e o arquivo .env. A identidade local fica no navegador. Limpar os dados do site perde o acesso à mesa. Uma nova mesa não apaga a anterior, mas ainda não há seletor de campanhas.
+Abra [a mesa local](http://127.0.0.1:8080). Para parar, use `docker compose down`. Preserve o volume do PostgreSQL e o arquivo .env. A identidade local fica no navegador. Limpar os dados do site perde o acesso à mesa. As mesas das versões anteriores aparecem em **Demonstrações**. Use **Minhas campanhas** para trocar de mesa sem abandonar uma rolagem pendente.
 
 ### Executar diretamente para desenvolvimento
 
@@ -43,7 +49,7 @@ A API serve a interface pelo mesmo endereço. O worker é uma tarefa Tokio no me
 
 ### Verificar
 
-Com a mesa ligada, rode `python3 -B tests/rolls.py`. O teste cria campanhas sintéticas e confere concorrência, repetição e reconstrução. Para os testes Rust, use `cargo test`. O teste de reserva exige uma base descartável isolada em TEST_DATABASE_URL, sem outro worker, e `cargo test -- --include-ignored`.
+Com a mesa ligada, rode `python3 -B tests/rolls.py` e `python3 -B tests/campaigns.py`. O teste cria campanhas sintéticas e confere concorrência, repetição e reconstrução. Para os testes Rust, use `cargo test`. O teste de reserva exige uma base descartável isolada em TEST_DATABASE_URL, sem outro worker, e `cargo test -- --include-ignored`.
 
 [Conheça o fluxo de uma jogada e os testes previstos](docs/arquitetura.md)
 
@@ -71,6 +77,7 @@ flowchart LR
 - [x] Definir a arquitetura local e o papel dos agentes.
 - [x] Criar uma campanha e concluir a transferência determinística da chave.
 - [x] Retomar a mesa após uma interrupção sem repetir efeitos.
+- [x] Criar e retomar campanhas locais em uma biblioteca separada da demonstração.
 - [ ] Integrar modelos configuráveis e validar a memória de cada personagem.
 - [ ] Publicar uma demonstração jogável com uma aventura curta.
 

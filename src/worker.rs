@@ -67,7 +67,10 @@ mod tests {
             .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert("x-session", Id::new_v4().to_string().parse().unwrap());
-        let (_, Json(room)) = create(State(p.clone()), headers.clone()).await.unwrap();
+        let (_, Json(room)) =
+            campaigns::create(State(p.clone()), headers.clone(), axum::body::Bytes::new())
+                .await
+                .unwrap();
         let c = serde_json::from_value(room["id"].clone()).unwrap();
         let id = Id::new_v4();
         let a = Take {

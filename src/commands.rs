@@ -13,6 +13,7 @@ pub struct Preview {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Action {
+    Participant { person: campaigns::Person },
     Sheet { sheet: Sheet },
     Quick { sides: i32 },
     Prepare { options: Options },
@@ -32,12 +33,15 @@ async fn locked(pool: &PgPool, c: Id, o: Id) -> Result<(Tx<'_>, i64), S> {
     Ok((t, v))
 }
 async fn plan(t: &mut Tx<'_>, c: Id, options: &Options) -> Result<Plan, S> {
-    let value: Value = query_scalar("select body from sheets where c=$1")
-        .bind(c)
-        .fetch_optional(&mut **t)
-        .await
-        .map_err(db)?
-        .ok_or(INVALID)?;
+    let value: Value = query_scalar(
+        "select body from sheets join campaigns on id=c where c=$1 and (not $2 or config is null)",
+    )
+    .bind(c)
+    .bind(options.door)
+    .fetch_optional(&mut **t)
+    .await
+    .map_err(db)?
+    .ok_or(INVALID)?;
     let sheet: Sheet = serde_json::from_value(value).map_err(|_| INVALID)?;
     Plan::new(&sheet, options).ok_or(INVALID)
 }
@@ -119,10 +123,28 @@ pub async fn apply(
     if working {
         return Err(S::CONFLICT);
     }
+    let config: Option<Value> = query_scalar("select config from campaigns where id=$1")
+        .bind(c)
+        .fetch_one(&mut *t)
+        .await
+        .map_err(db)?;
     let (kind, response) = match action {
+        Action::Participant { mut person } => {
+            if config.is_none() {
+                return Err(INVALID);
+            }
+            person.normalize()?;
+            ("participant", json!({"person":person}))
+        }
         Action::Sheet { sheet } => {
             if !sheet.valid() {
                 return Err(INVALID);
+            }
+            if config
+                .as_ref()
+                .is_some_and(|cfg| cfg["system"] != sheet.system)
+            {
+                return Err(S::CONFLICT);
             }
             let value = json!(sheet);
             let saved=query("insert into sheets(c,actor,body) select c,id,$2 from actors where c=$1
@@ -168,6 +190,15 @@ pub async fn apply(
             ("roll", result)
         }
     };
+    if let Some(mut cfg) = config.filter(|_| matches!(kind, "participant" | "sheet")) {
+        campaigns::project(&mut cfg, kind, &response)?;
+        query("update campaigns set config=$2 where id=$1")
+            .bind(c)
+            .bind(cfg)
+            .execute(&mut *t)
+            .await
+            .map_err(db)?;
+    }
     query("insert into commands values($1,$2,$3,$4)")
         .bind(c)
         .bind(id)
