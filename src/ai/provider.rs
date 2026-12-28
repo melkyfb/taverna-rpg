@@ -84,7 +84,14 @@ impl Config {
                 .filter(|n| (min..=max).contains(n))
                 .ok_or(field)
         };
-        self.budget = number("DOSSIE_DAILY_LIMIT", 10, 0, 1000000)? as i32;
+        self.budget = if get("DOSSIE_DAILY_LIMIT")
+            .trim()
+            .eq_ignore_ascii_case("unlimited")
+        {
+            -1
+        } else {
+            number("DOSSIE_DAILY_LIMIT", 10, 0, 1000000)? as i32
+        };
         self.cap = number("DOSSIE_MAX_TOKENS", 2048, 1, 16384)?;
         self.scene_cap = number("MESA_MAX_TOKENS", 1024, 1, 16384)?;
         self.embed_limit = number("EMBEDDING_DAILY_LIMIT", 50, 0, 1_000_000).unwrap_or(0) as i64;
@@ -197,9 +204,15 @@ impl Config {
             0
         };
         for attempt in 0..=attempts {
-            let result = self.adapter.invoke(op, model, PROMPT, 64).await;
+            let result = self
+                .adapter
+                .invoke(op, model, PROMPT, 64, self.timeout)
+                .await;
             if attempt == attempts
-                || !matches!(result, Err("unavailable" | "timeout" | "rate_limited"))
+                || !matches!(
+                    result,
+                    Err("unavailable" | "timeout" | "upstream_timeout" | "rate_limited")
+                )
             {
                 return result;
             }
@@ -219,7 +232,14 @@ fn tokens(v: &Value) -> Option<i64> {
     v.as_i64().filter(|n| *n >= 0)
 }
 impl Adapter {
-    async fn invoke(&self, op: Operation, model: &str, prompt: &str, cap: u64) -> Outcome {
+    async fn invoke(
+        &self,
+        op: Operation,
+        model: &str,
+        prompt: &str,
+        cap: u64,
+        timeout: u64,
+    ) -> Outcome {
         let (client, base, key) = match self {
             Self::Disabled => return Err("invalid"),
             Self::Mock => {
@@ -242,13 +262,19 @@ impl Adapter {
         if !key.is_empty() {
             request = request.bearer_auth(key);
         }
-        let mut response = request.send().await.map_err(failure)?;
+        let mut response = request
+            .timeout(Duration::from_secs(timeout))
+            .send()
+            .await
+            .map_err(failure)?;
         match response.status().as_u16() {
             200..=299 => {}
             401 | 403 => return Err("auth"),
             404 | 405 | 501 if connection => return Err("unsupported"),
             404 => return Err("missing"),
+            408 | 504 => return Err("upstream_timeout"),
             429 => return Err("rate_limited"),
+            502 if prompt != PROMPT => return Err("gateway"),
             500..=599 => return Err("unavailable"),
             _ => return Err("refused"),
         }
@@ -302,6 +328,7 @@ impl Config {
                 &self.models[usize::from(talk)],
                 prompt,
                 self.scene_cap,
+                self.timeout,
             )
             .await
     }
@@ -362,8 +389,17 @@ impl Config {
         Some(result)
     }
     pub async fn generate(&self, prompt: &str) -> Outcome {
+        self.generate_long(prompt, self.timeout).await
+    }
+    pub async fn generate_long(&self, prompt: &str, timeout: u64) -> Outcome {
         self.adapter
-            .invoke(Operation::Generate, &self.models[0], prompt, self.cap)
+            .invoke(
+                Operation::Generate,
+                &self.models[0],
+                prompt,
+                self.cap,
+                timeout,
+            )
             .await
     }
 }

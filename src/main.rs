@@ -56,7 +56,12 @@ async fn replay(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> 
         match k.as_str() {
             "participant" if real => (),
             "sealed" if real && data == &json!({"sealed":true}) => history.push(data),
-            "scene" if real && data["scene"].is_object() => history.push(data),
+            "scene" if real && data["scene"].is_object() => {
+                if data["journal"]["gold"].is_number() && state["sheet"].is_object() {
+                    state["sheet"]["gold"] = data["journal"]["gold"].clone()
+                }
+                history.push(data)
+            }
             "taken" if !real && data == initial && state["held"] == false => {
                 state["held"] = json!(true)
             }

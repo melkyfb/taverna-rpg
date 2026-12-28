@@ -13,23 +13,30 @@ type Status = {
   batch?: string;
   action: string;
   done: number;
-  remaining: number;
+  remaining: number | null;
   cap: number;
   repair?: number;
   error?: string;
   failure?: string;
+  timeout: number;
   usage: { tokens: number; partial: boolean };
 };
 type Secret = {
+  audit?: unknown;
   batch: string;
   serial: number;
   parts: unknown[];
   child: boolean;
 };
 const reasons: Record<string, string> = {
+  quota_restored: "A geração está liberada novamente. Retome para continuar.",
   quota: "Cota diária esgotada. Retome após 00h UTC.",
   interrupted: "Preparação interrompida.",
-  timeout: "Tempo de resposta esgotado.",
+  gateway:
+    "O provedor retornou HTTP 502. Tente mais tarde ou confira a disponibilidade do modelo. Retomar pode gerar outra cobrança.",
+  timeout: "A Taverna atingiu o limite de espera.",
+  upstream_timeout:
+    "O provedor encerrou a espera (HTTP 408 ou 504). Confira o serviço de IA antes de retomar.",
   invalid: "Conteúdo incompatível com a aventura.",
   malformed: "Resposta incompleta ou fora do formato.",
   auth: "Verifique a credencial do provedor.",
@@ -183,6 +190,12 @@ export function Dossier({
                     Fechar Escudo
                   </button>
                   <h3>Escudo do Mestre · revisão {doc.serial}</h3>
+                  {doc.audit != null && (
+                    <details>
+                      <summary>Marcos e relógio da partida</summary>
+                      <pre>{JSON.stringify(doc.audit, null, 2)}</pre>
+                    </details>
+                  )}
                   <Memory id={id} batch={doc.batch} />
                   <details>
                     <summary>Premissa e mundo</summary>
@@ -238,6 +251,14 @@ export function Dossier({
                       ? reasons[s.failure] || "Falha no provedor."
                       : "Preparando a aventura…"}
                   </p>
+                  {s.failure === "timeout" && s.action === "resume" && (
+                    <p>
+                      Ao retomar, a Taverna aguardará até {s.timeout} s por
+                      etapa. As etapas válidas serão mantidas. Se persistir,
+                      confira o modelo no painel de IA. Trocar de modelo exige
+                      reiniciar o rascunho.
+                    </p>
+                  )}
                   <progress value={s.done} max="6" />
                 </div>
               )}
@@ -250,7 +271,11 @@ export function Dossier({
               {s.action &&
                 (!review ? (
                   <button
-                    disabled={busy || !!error}
+                    disabled={
+                      busy ||
+                      !!error ||
+                      (s.failure === "quota" && s.remaining === 0)
+                    }
                     onClick={() => ask("start")}
                   >
                     {button}
@@ -273,11 +298,16 @@ export function Dossier({
                         ? "Simulação local com dados de teste. Nenhuma chamada de rede."
                         : "Até " +
                           count +
-                          " chamadas de " +
+                          " chamadas de até " +
+                          s.timeout +
+                          " s e " +
                           s.cap +
-                          " tokens de saída cada. Restam " +
-                          s.remaining +
-                          " tentativas hoje (UTC)."}
+                          " tokens de saída cada. " +
+                          (s.remaining === null
+                            ? "Sem limite diário de geração na Taverna."
+                            : "Restam " +
+                              s.remaining +
+                              " tentativas hoje (UTC).")}
                     </p>
                     {!mock && !s.child && (
                       <p>

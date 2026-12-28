@@ -33,13 +33,25 @@ async fn inspect(t: &mut Tx<'_>, c: Id, v: i64, cfg: &Config) -> Result<(Value, 
         .await
         .map_err(private)?;
     s["usage"]=query_scalar("select jsonb_build_object('tokens',coalesce(sum(coalesce(input,0)::numeric+coalesce(output,0)),0),'partial',count(*) filter(where input is null or output is null)>0) from dossier_usage where c=$1").bind(c).fetch_one(&mut **t).await.map_err(private)?;
-    s["remaining"] = json!((cfg.budget as i64 - used).max(0));
+    s["remaining"] = json!((cfg.budget >= 0).then(|| (cfg.budget as i64 - used).max(0)));
+    if s["failure"] == "quota" && s["remaining"] != 0 {
+        s["failure"] = json!("quota_restored");
+    }
     s["child"] = json!(input["campaign"]["audience"] == "infantil");
     s["version"] = json!(v);
     s["revision"] = json!(cfg.revision);
     s["mode"] = json!(cfg.mode);
     s["model"] = json!(cfg.models[0]);
     s["error"] = json!(cfg.error);
+    s["timeout"] = json!(
+        if (s["failure"] == "timeout" || s["failure"] == "quota_restored")
+            && s["action"] == "resume"
+        {
+            cfg.timeout * 2
+        } else {
+            cfg.timeout
+        }
+    );
     s["cap"] = json!(cfg.cap);
     Ok((input, s))
 }
@@ -120,8 +132,9 @@ async fn start(
  parts=coalesce((select jsonb_agg(value order by n) from jsonb_array_elements(dossiers.parts) with ordinality as p(value,n) where n<=$9),'[]')")
  .bind(c).bind(mock).bind(v).bind(&input).bind(cfg.destination()).bind(cfg.revision).bind(&cfg.models[0]).bind(lease).bind(keep).bind(a.id).execute(&mut *t).await.map_err(private)?;
     t.commit().await.map_err(private)?;
+    let timeout = s["timeout"].as_u64().unwrap();
     tokio::spawn(async move {
-        let _ = work(&p, c, who, &cfg, lease).await;
+        let _ = work(&p, c, who, &cfg, lease, timeout).await;
     });
     s["state"] = json!("running");
     s["batch"] = json!(a.id);
@@ -140,7 +153,14 @@ async fn pause(
     query("update dossiers set state='paused',failure=$3,repair=$4 where c=$1 and lease=$2 and state='running'").bind(c).bind(token).bind(reason).bind(repair).execute(&mut **t).await.map_err(private)?;
     Ok(())
 }
-async fn work(p: &PgPool, c: Id, who: Id, cfg: &Config, mut lease: Id) -> Result<(), S> {
+async fn work(
+    p: &PgPool,
+    c: Id,
+    who: Id,
+    cfg: &Config,
+    mut lease: Id,
+    timeout: u64,
+) -> Result<(), S> {
     let mock = cfg.mode == "mock";
     loop {
         let (mut t, v) = commands::locked(p, c, who).await?;
@@ -176,11 +196,12 @@ async fn work(p: &PgPool, c: Id, who: Id, cfg: &Config, mut lease: Id) -> Result
                 .execute(&mut *t)
                 .await
                 .map_err(private)?;
-            if query_scalar::<_, i64>(USED)
-                .fetch_one(&mut *t)
-                .await
-                .map_err(private)?
-                >= cfg.budget as i64
+            if cfg.budget >= 0
+                && query_scalar::<_, i64>(USED)
+                    .fetch_one(&mut *t)
+                    .await
+                    .map_err(private)?
+                    >= cfg.budget as i64
             {
                 pause(&mut t, c, lease, "quota", None).await?;
                 return t.commit().await.map_err(private);
@@ -193,21 +214,25 @@ async fn work(p: &PgPool, c: Id, who: Id, cfg: &Config, mut lease: Id) -> Result
                 .await
                 .map_err(private)?;
         }
-        query("update dossiers set lease=$3,expires=clock_timestamp()+make_interval(secs=>$4) where c=$1 and lease=$2").bind(c).bind(lease).bind(token).bind(cfg.timeout as f64+5.).execute(&mut *t).await.map_err(private)?;
+        query("update dossiers set lease=$3,expires=clock_timestamp()+make_interval(secs=>$4) where c=$1 and lease=$2").bind(c).bind(lease).bind(token).bind(timeout as f64+5.).execute(&mut *t).await.map_err(private)?;
         t.commit().await.map_err(private)?;
         lease = token;
         let mut usage = (None, None);
         let result = if mock {
             Ok(story::sample(child)[i].take())
         } else {
-            cfg.generate(&story::prompt(&input, parts))
-                .await
-                .and_then(|a| {
-                    usage = (a.input, a.output);
-                    a.text
-                        .and_then(|s| serde_json::from_str(&s).ok())
-                        .ok_or("malformed")
-                })
+            let prompt = story::prompt(&input, parts);
+            let answer = if timeout > cfg.timeout {
+                cfg.generate_long(&prompt, timeout).await
+            } else {
+                cfg.generate(&prompt).await
+            };
+            answer.and_then(|a| {
+                usage = (a.input, a.output);
+                a.text
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .ok_or("malformed")
+            })
         }
         .and_then(|v| {
             if story::valid(i, &v, child) {
@@ -280,6 +305,9 @@ async fn shield(
             .map_err(private)?;
         serial += 1;
     }
+    let audit:Option<Value>=query_scalar("select jsonb_build_object('segment',game->'clock','history',game->'audit','criteria',game->'book'->1) from scenes where c=$1 and mock=$2").bind(c).bind(mock).fetch_optional(&mut *t).await.map_err(private)?;
     t.commit().await.map_err(private)?;
-    Ok(Json(json!({"parts":parts,"serial":serial,"child":child})))
+    Ok(Json(
+        json!({"parts":parts,"serial":serial,"child":child,"audit":audit}),
+    ))
 }

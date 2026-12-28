@@ -95,7 +95,7 @@ Em uma campanha própria, crie a ficha e abra **Mesa → Preparar aventura**. Co
 
 - Com `AI_MODE=mock`, a simulação usa exemplos locais e fica separada da aventura definitiva.
 - Com um provedor configurado, o Mestre usa `GM_MODEL` e até cinco chamadas por lote. A sexta etapa valida e sela o conjunto no PostgreSQL. O histórico público recebe apenas o selo.
-- `DOSSIE_MAX_TOKENS=2048` limita a saída de cada chamada. `DOSSIE_DAILY_LIMIT=10` limita as tentativas reais por instalação e dia UTC, incluindo falhas. O painel de diagnóstico tem cota independente. Cada chamada usa `AI_TIMEOUT_SECONDS`, sem repetição automática. Uma retomada pode cobrar outra tentativa da etapa interrompida.
+- `DOSSIE_MAX_TOKENS=2048` limita a saída de cada chamada. `DOSSIE_DAILY_LIMIT=10` limita as tentativas reais por instalação e dia UTC, incluindo falhas. O painel de diagnóstico tem cota independente. O prazo inicial é `AI_TIMEOUT_SECONDS`, sem repetição automática. Uma retomada pode cobrar outra tentativa da etapa interrompida.
 - A preparação continua ao fechar a página. Após reiniciar o servidor, volte à mesa e confirme a retomada. Mudar o destino ou as entradas narrativas requer descarte confirmado do rascunho. Use uma instância do servidor neste MVP local.
 - O formato adulto usa três marcos, três missões e duas pistas por missão. No infantil, o modelo escolhe entre alternativas de um catálogo pequeno. Premissas muito específicas podem não se encaixar. Recomenda-se revisão por um adulto.
 - **Escudo do Mestre** contém spoilers. Após confirmar, o titular pode consultar o conjunto e editar marcos, missões e pistas em JSON. Os índices começam em zero. Preserve as referências e use 5, 10 ou 15 de ouro. As revisões ficam no banco. Pessoas que compartilham a sessão local têm o mesmo acesso.
@@ -128,3 +128,19 @@ Só falas concluídas e chegadas ou saídas observadas alimentam a memória dos 
 A busca textual funciona no PostgreSQL sem configuração adicional. Para busca por significado, veja [configuração da IA](docs/ia.md#busca-por-significado). O banco guarda também os textos e vetores. A sessão local compartilhada e o acesso direto ao banco não oferecem isolamento entre pessoas no mesmo computador.
 
 Para testar localmente em ambiente descartável, execute `python3 -B tests/memory.py` com a API em mock. O teste Rust `memory_privacy` usa HTTP de loopback. Com a extensão instalada no banco temporário, use `EXPECT_VECTOR=1 cargo test --locked memory_privacy -- --ignored` com `TEST_DATABASE_URL` definido para exigir a verificação vetorial.
+
+## Diário, inventário e desfechos
+
+Abra **Diário e inventário** durante a partida. A primeira pista de cada missão gera uma anotação do protagonista. Aceite ou recuse a oferta. Para resolver uma missão aceita, investigue os dois lugares, volte ao responsável e descreva a solução. Confira a narração antes de confirmar. Receber o ouro é uma decisão separada. Cada missão rende um crédito único. Na simulação o saldo pertence à prévia.
+
+Use **Avançar objetivo** para intervir no arco principal. No simulador, escreva “arriscar” para pedir um teste. No modo real o Mestre propõe se a ação resolveu o objetivo. O motor verifica ordem, fase, evidência, presença, pistas e dados. A confirmação humana avalia se a narração de fato atende ao objetivo. A história pode ter incoerências. Nenhuma missão secundária é obrigatória.
+
+Em campanhas adultas, contornar uma oportunidade ou deixar passar um dia avança a ameaça. Quando ela estiver prestes a se concretizar, escolha intervir ou aceitar a consequência. No infantil, pedir ajuda também conta como progresso. O epílogo encerra as decisões da partida. Receba recompensas pendentes antes de confirmar. O Escudo exibe os critérios e o histórico privado do relógio.
+
+Em instalação de teste com o simulador, execute `python3 -B tests/progress.py`. O inventário desta entrega contém anotações com origem. Não há comércio ou transferência livre.
+
+## Se a preparação parar
+
+- `DOSSIE_DAILY_LIMIT=unlimited` remove a cota local de preparação. O padrão é 10. Zero bloqueia as chamadas. As cotas do provedor, dos diagnósticos, da narração e dos embeddings são independentes. Tentativas ainda podem gerar cobrança.
+- Após atualizar o arquivo local e o código, execute `docker compose up -d --build app`. Recarregue a mesa e confirme a retomada. As etapas salvas continuam disponíveis com o mesmo destino e modelo.
+- Após timeout local ou liberação de cota, a retomada usa até o dobro de `AI_TIMEOUT_SECONDS` por etapa, sem acumular aumentos e sem reenvio automático. Uma resposta HTTP 502, 408 ou 504 do serviço de IA pode encerrar o pedido antes desse prazo. Confira a disponibilidade do modelo antes de insistir. Mudar de modelo requer confirmação para reiniciar o rascunho.

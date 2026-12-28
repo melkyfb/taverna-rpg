@@ -1,5 +1,6 @@
 mod dossier;
 mod memory;
+mod progress;
 mod provider;
 mod retrieval;
 mod scene;

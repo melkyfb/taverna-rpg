@@ -1,0 +1,40 @@
+.journal {
+  margin: 20px auto;
+  padding: 18px 12px;
+  background: #10161499;
+  border: 1px solid #746341;
+  border-radius: 6px;
+}
+.journal h3 {
+  margin: 10px auto;
+  color: #ebc785;
+}
+.journal article {
+  padding: 14px;
+  border-left: 3px solid #b58b54;
+  background: #192922;
+  margin: 15px 0;
+  text-align: left;
+}
+.journal .pages {
+  text-align: left;
+  margin-top: 16px;
+  border-top: 1px solid #746341;
+  padding-top: 14px;
+}
+.journal label {
+  display: block;
+  color: #ebc785;
+}
+.journal textarea {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+}
+.journal button {
+  padding: 12px 16px;
+}
+.journal button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

@@ -1,3 +1,4 @@
+import { Journal, type Book } from "./Journal";
 import { useState, useEffect, useRef } from "react";
 import { Formula, Result, type Plan, type Roll } from "./Panels";
 import { api } from "./api";
@@ -14,6 +15,7 @@ export type Turn = {
 };
 type Person = { id: number; name: string };
 type State = {
+  journal?: Book;
   present?: Person;
   candidate?: Person;
   legacy: boolean;
@@ -122,7 +124,7 @@ export function Scene({
       else box.current?.focus({ preventScroll: true });
     }
   }, [s?.seq]);
-  async function send(kind: string, target?: number) {
+  async function send(kind: string, target?: number, solution?: string) {
     if (!s || busy) return;
     lock(true);
     warn("");
@@ -136,7 +138,8 @@ export function Scene({
         seq: s.seq,
         revision: s.revision,
         confirmed: true,
-        text: kind === "act" || kind === "talk" ? text.trim() : "",
+        text:
+          solution ?? (kind === "act" || kind === "talk" ? text.trim() : ""),
       });
       write("");
       address(false);
@@ -194,7 +197,16 @@ export function Scene({
         </p>
       )}
       <fieldset disabled={busy}>
-        {s.vectors.available && (
+        {s.journal && (
+          <Journal
+            key={s.seq}
+            j={s.journal}
+            send={send}
+            play={approved && phase === "ready" && !s.legacy}
+            mock={mock}
+          />
+        )}
+        {s.vectors.available && !s.journal?.ending && (
           <label className="optin">
             <input
               type="checkbox"
@@ -228,7 +240,7 @@ export function Scene({
                   : "Busca textual"}
           </p>
         )}
-        {!approved || first ? (
+        {s.journal?.ending ? null : !approved || first ? (
           first && !review ? (
             <button onClick={() => ask(true)}>Iniciar aventura</button>
           ) : (
@@ -277,7 +289,9 @@ export function Scene({
             )}
             <button onClick={() => send("presence")}>Continuar a sós</button>
           </>
-        ) : phase === "ready" && turn ? (
+        ) : phase === "ready" &&
+          (s.journal?.pending || s.journal?.armed) ? null : phase === "ready" &&
+          turn ? (
           <>
             <h3>{talk ? "O que você diz?" : "O que você faz?"}</h3>
             <button
