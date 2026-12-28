@@ -1,3 +1,4 @@
+import { Ai } from "./Ai";
 import { useEffect, useRef, useState } from "react";
 import type { Room } from "./Panels";
 import { api } from "./api";
@@ -397,6 +398,7 @@ export function Library({
   created: (id: string) => void;
 }) {
   const [list, set] = useState<Entry[]>();
+  const [ai, configure] = useState(false);
   const [wizard, start] = useState(false);
   const [error, warn] = useState("");
   const [busy, lock] = useState(false);
@@ -457,12 +459,21 @@ export function Library({
       </article>
     );
   }
+  if (ai) return <Ai back={() => configure(false)} />;
   const active = list?.filter((e) => !e.demo);
   return (
     <main className="library">
       <header>
         <b>✧　TAVERNA RPG</b>
-        <small>BIBLIOTECA LOCAL</small>
+        {!wizard && (
+          <button
+            className="reset"
+            disabled={busy}
+            onClick={() => configure(true)}
+          >
+            Inteligência artificial
+          </button>
+        )}
       </header>
       {wizard ? (
         <Wizard

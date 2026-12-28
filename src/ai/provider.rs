@@ -1,0 +1,312 @@
+use super::{Operation, Role};
+use reqwest::{Client, Url, header::HeaderValue, redirect::Policy};
+use serde_json::{Value, json};
+use std::time::Duration;
+use uuid::Uuid;
+
+const LOCAL: &str = "http://ollama:11434/v1";
+const PROMPT: &str = "Descreva uma taverna em uma única frase curta em português.";
+const LIMIT: usize = 256 * 1024;
+pub struct Config {
+    pub revision: Uuid,
+    pub mode: &'static str,
+    pub models: [String; 3],
+    pub inherited: [bool; 3],
+    pub limit: i32,
+    pub timeout: u64,
+    pub retries: u32,
+    pub error: Option<&'static str>,
+    adapter: Adapter,
+}
+enum Adapter {
+    Disabled,
+    Mock,
+    Http {
+        client: Client,
+        base: String,
+        key: String,
+    },
+}
+#[derive(Default)]
+pub struct Answer {
+    pub text: Option<String>,
+    pub input: Option<i64>,
+    pub output: Option<i64>,
+}
+type Outcome = Result<Answer, &'static str>;
+
+impl Config {
+    pub fn read(get: impl Fn(&str) -> String) -> Self {
+        let mut c = Self {
+            revision: Uuid::new_v4(),
+            mode: "invalid",
+            models: Default::default(),
+            inherited: [false; 3],
+            limit: 0,
+            timeout: 120,
+            retries: 0,
+            error: None,
+            adapter: Adapter::Disabled,
+        };
+        if let Err(field) = c.configure(get) {
+            c.error = Some(field);
+            c.models = Default::default()
+        }
+        c
+    }
+    fn configure(&mut self, get: impl Fn(&str) -> String) -> Result<(), &'static str> {
+        self.mode = match get("AI_MODE").as_str() {
+            "" | "mock" => "mock",
+            "remote" => "remote",
+            "local" => "local",
+            _ => return Err("AI_MODE"),
+        };
+        let number = |field: &'static str, default: u64, min, max| {
+            let v = get(field);
+            if v.is_empty() {
+                return Ok(default);
+            }
+            v.parse::<u64>()
+                .ok()
+                .filter(|n| (min..=max).contains(n))
+                .ok_or(field)
+        };
+        self.limit = number("AI_DAILY_TEST_LIMIT", 10, 0, i32::MAX as u64)? as i32;
+        self.retries = number("AI_MAX_RETRIES", 0, 0, 3)? as u32;
+        self.timeout = number("AI_TIMEOUT_SECONDS", 120, 1, 300)?;
+        if self.mode == "mock" {
+            self.adapter = Adapter::Mock;
+            self.models = ["Simulador".into(), "Simulador".into(), "Simulador".into()];
+            return Ok(());
+        }
+        let key = if self.mode == "remote" {
+            get("AI_API_KEY")
+        } else {
+            String::new()
+        };
+        for (i, field) in ["GM_MODEL", "NPC_MODEL", "SUMMARY_MODEL"]
+            .iter()
+            .enumerate()
+        {
+            let mut model = get(field).trim().to_owned();
+            if i > 0 && model.is_empty() {
+                model = self.models[0].clone();
+                self.inherited[i] = true;
+            }
+            if model.is_empty()
+                || model.len() > 200
+                || model.chars().any(char::is_control)
+                || (!key.is_empty() && model.contains(&key))
+            {
+                return Err(field);
+            }
+            self.models[i] = model;
+        }
+        let base = get("AI_BASE_URL").trim_end_matches('/').to_string();
+        let base = if self.mode == "local" {
+            if !base.is_empty() && base != LOCAL {
+                return Err("AI_BASE_URL");
+            }
+            LOCAL.into()
+        } else {
+            let url = Url::parse(&base).map_err(|_| "AI_BASE_URL")?;
+            if url.scheme() != "https"
+                || url.host().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || base.contains('@')
+            {
+                return Err("AI_BASE_URL");
+            }
+            if key.trim().is_empty() || HeaderValue::from_str(&key).is_err() {
+                return Err("AI_API_KEY");
+            }
+            url.as_str().trim_end_matches('/').to_owned()
+        };
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .retry(reqwest::retry::never())
+            .no_proxy()
+            .timeout(Duration::from_secs(self.timeout))
+            .build()
+            .map_err(|_| "AI_MODE")?;
+        self.adapter = Adapter::Http { client, base, key };
+        Ok(())
+    }
+    pub fn model(&self, role: Role) -> &str {
+        &self.models[role as usize]
+    }
+    pub async fn run(&self, op: Operation, role: Role) -> Outcome {
+        let model = self.model(role);
+        let attempts = if op == Operation::Connect {
+            self.retries
+        } else {
+            0
+        };
+        for attempt in 0..=attempts {
+            let result = self.adapter.invoke(op, model).await;
+            if attempt == attempts
+                || !matches!(result, Err("unavailable" | "timeout" | "rate_limited"))
+            {
+                return result;
+            }
+            tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
+        }
+        unreachable!()
+    }
+}
+fn failure(e: reqwest::Error) -> &'static str {
+    if e.is_timeout() {
+        "timeout"
+    } else {
+        "unavailable"
+    }
+}
+fn tokens(v: &Value) -> Option<i64> {
+    v.as_i64().filter(|n| *n >= 0)
+}
+impl Adapter {
+    async fn invoke(&self, op: Operation, model: &str) -> Outcome {
+        let (client, base, key) = match self {
+            Self::Disabled => return Err("invalid"),
+            Self::Mock => {
+                return Ok(Answer {
+                    text: (op == Operation::Generate)
+                        .then(|| "A luz do fogo dança nas mesas de carvalho da taverna.".into()),
+                    ..Default::default()
+                });
+            }
+            Self::Http { client, base, key } => (client, base, key),
+        };
+        let connection = op == Operation::Connect;
+        let mut request = if connection {
+            client.get(format!("{base}/models"))
+        } else {
+            client.post(format!("{base}/chat/completions")).json(&json!({
+ "model":model,"stream":false,"max_tokens":64,"messages":[{"role":"user","content":PROMPT}]
+ }))
+        };
+        if !key.is_empty() {
+            request = request.bearer_auth(key);
+        }
+        let mut response = request.send().await.map_err(failure)?;
+        match response.status().as_u16() {
+            200..=299 => {}
+            401 | 403 => return Err("auth"),
+            404 | 405 | 501 if connection => return Err("unsupported"),
+            404 => return Err("missing"),
+            429 => return Err("rate_limited"),
+            500..=599 => return Err("unavailable"),
+            _ => return Err("refused"),
+        }
+        let mut bytes = vec![];
+        while let Some(chunk) = response.chunk().await.map_err(failure)? {
+            if bytes.len() + chunk.len() > LIMIT {
+                return Err("oversize");
+            }
+            bytes.extend_from_slice(&chunk)
+        }
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| "malformed")?;
+        if connection {
+            let list = data["data"].as_array().ok_or("malformed")?;
+            if !list.iter().any(|v| v["id"] == model) {
+                return Err("missing");
+            }
+            return Ok(Answer::default());
+        }
+        let text = data
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && (key.is_empty() || !s.contains(key)) && !s.contains(base));
+        // A provider may count reasoning tokens without producing visible text.
+        Ok(Answer {
+            text: text.map(|s| s.chars().take(512).collect()),
+            input: tokens(&data["usage"]["prompt_tokens"]),
+            output: tokens(&data["usage"]["completion_tokens"]),
+        })
+    }
+}
+#[cfg(test)]
+pub(super) fn fixture(base: &str) -> Config {
+    let mut cfg = Config::read(|k| {
+        match k {
+            "AI_MODE" => "remote",
+            "AI_API_KEY" => "sentinel_private4",
+            "GM_MODEL" => "mestre",
+            "NPC_MODEL" => "ator",
+            "AI_DAILY_TEST_LIMIT" => "1",
+            "AI_TIMEOUT_SECONDS" => "1",
+            "AI_MAX_RETRIES" => "1",
+            "AI_BASE_URL" => "https://example.invalid/v1",
+            _ => "",
+        }
+        .into()
+    });
+    if let Adapter::Http { base: address, .. } = &mut cfg.adapter {
+        *address = base.into()
+    } else {
+        panic!("fixture")
+    }
+    cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn config_limits() {
+        assert_eq!(Config::read(|_| String::new()).mode, "mock");
+        let local = |url: &str| {
+            Config::read(|k| {
+                match k {
+                    "AI_MODE" => "local",
+                    "GM_MODEL" => "local-model",
+                    "AI_BASE_URL" => url,
+                    _ => "",
+                }
+                .into()
+            })
+        };
+        assert!(local("").error.is_none());
+        assert_eq!(
+            local("https://example.invalid/v1").error,
+            Some("AI_BASE_URL")
+        );
+        for (field, value) in [
+            ("AI_TIMEOUT_SECONDS", "301"),
+            ("AI_DAILY_TEST_LIMIT", "-1"),
+            ("AI_MAX_RETRIES", "4"),
+        ] {
+            assert_eq!(
+                Config::read(|k| if k == field {
+                    value.to_string()
+                } else {
+                    String::new()
+                })
+                .error,
+                Some(field)
+            );
+        }
+        for url in [
+            "http://api.example.org/v1",
+            "https://x:y@example.org/v1",
+            "https://example.org/v1?a=b",
+            "https://example.org/#secret",
+        ] {
+            let cfg = Config::read(|k| {
+                match k {
+                    "AI_MODE" => "remote",
+                    "GM_MODEL" => "model",
+                    "AI_API_KEY" => "secret",
+                    "AI_BASE_URL" => url,
+                    _ => "",
+                }
+                .into()
+            });
+            assert_eq!(cfg.error, Some("AI_BASE_URL"))
+        }
+    }
+}
