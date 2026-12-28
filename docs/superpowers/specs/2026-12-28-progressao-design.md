@@ -1,0 +1,43 @@
+# PR #9 | Missões e progressão da aventura
+
+## Escolha e objetivo
+
+A opção A acompanha objetivos no diário. B acrescenta consequências, itens e ouro. O usuário escolheu C para ligar essas mecânicas ao arco principal, ao relógio de ameaça e a desfechos alternativos. O objetivo é terminar uma aventura solo local e entender quais decisões levaram ao final. Sem publicação na AWS, combate, comércio, agentes autônomos ou segundo arco nesta entrega.
+
+## Da descoberta à recompensa
+
+- Fixar a progressão na revisão da partida do PR #7. Usar o conflito da premissa como objetivo principal, os três marcos ordenados e as missões, pistas e recompensas do dossiê existente. Nenhuma nova geração ao atualizar. O primeiro turno jogável apresenta o problema em termos públicos. Diário mostra somente objetivo atual, ofertas, missões conhecidas, fatos confirmados, recompensas devidas e mudanças já observadas. Escudo mostra critérios privados e auditoria mediante confirmação.
+- Descobrir a primeira pista vinculada revela uma oferta. Aceitar ou recusar é decisão expressa. Ignorar mantém a oferta. Recusar arquiva a missão sem penalidade automática e permite reabri-la enquanto o arco estiver em curso. Pistas já descobertas continuam válidas. Missões opcionais nunca condicionam o final principal.
+- Proposta de inventário para o MVP: a primeira pista confirmada de cada missão cria uma anotação física única, identificada pela origem, que pode ser consultada e apresentada ao responsável presente. Não transformar toda pista em saque nem exigir equipamento novo do dossiê antigo. Cada item tem um único titular. Mostrar origem, nome e descrição pública. Sem venda, descarte ou transferência livre nesta etapa.
+- Uma missão aceita permite **Resolver missão** após descobrir suas duas pistas e encontrar o responsável. Apresentar a anotação e descrever a solução em texto livre. O Mestre narra a reação e propõe resolução ou pendência. Exigir ação explícita, presença, pistas, evidência pública da resolução e confirmação do jogador para fechar. Se faltar algo, mostrar o motivo sem revelar segredos. A coleta sozinha não conclui a missão.
+- Conclusão reconhece dívida no valor do dossiê. **Receber recompensa** junto ao responsável credita ouro na ficha uma vez, com recibo por missão. Preservar ajustes manuais da ficha como ajustes separados, com versão e confirmação. Impedir sobrescrita por aba antiga e estouro do saldo. Em simulação usar inventário e saldo próprios.
+
+## Arco e tempo
+
+Propostas de regras para tornar jogáveis os critérios textuais do dossiê sem entregar decisões ao modelo.
+
+1. Mostrar apenas a meta pública do marco atual. **Avançar objetivo** permite descrever uma intervenção sem depender de missões secundárias ou de um verbo específico de deslocamento. O Mestre recebe a meta liberada e contexto público. O servidor mantém o critério privado. A proposta cita turno e trecho de evidência da ação resolvida. Para validar critérios em linguagem natural, mostrar ao jogador o que aconteceu e pedir confirmação do avanço. Validar origem, ordem, resultado e versão em Rust. Uma intenção, falha ou teste oculto não basta. Sem evidência, manter o marco e permitir outra abordagem. O servidor não consegue provar sozinho equivalência semântica.
+2. **Contornar marco** exige confirmação e registra a oportunidade perdida. No último marco, resolver o conflito ou desistir explicitamente. Vitória exige resolução confirmada, com pelo menos um marco anterior alcançado. Se ambos foram contornados, oferecer uma última intervenção de recuperação antes da decisão final. Perda exige desistência confirmada ou consequência em cena sem contenção. Classificar todos os marcos restantes como encerrados por essa causa na mesma transação.
+3. Proponho um relógio de seis segmentos para adultos, começando no primeiro. Usar o tamanho do dossiê. Cada marco deliberadamente contornado ou escolha explícita de **Deixar passar um dia** avança um segmento com previsão antes de confirmar. A passagem de dia é tempo de ficção. Andar, conversar, recusar missão, ler, falhar nos dados, recarregar ou esperar fora do jogo não avançam o relógio por si. Registrar causa e turno. É uma simplificação local do calendário da documentação.
+4. Ao completar o relógio, preparar a consequência. Na próxima decisão de cena, apresentar sinal público e oferecer **Intervir agora** ou **Deixar acontecer** antes de prosseguir. O grupo pode conter a ameaça. Sem derrota silenciosa. Proponho que uma contenção confirmada resolva o conflito principal e encerre os marcos restantes por resolução antecipada. No modo infantil, substituir a ameaça por três etapas de celebração, sem penalidade, com final feliz e conteúdo de catálogo.
+5. Exibir epílogo com os fatos efetivamente jogados, diferenciando resolução completa, resolução com concessões e consequência sem intervenção. Usar texto privado de final somente na hora autorizada e preservar segredos de missões não descobertas. No infantil a variação é positiva. Após o final, conservar histórico, diário, inventário e recibos em leitura. Avisar antes de encerrar sobre pendências, incluindo ouro devido. Iniciar outra campanha mantém a concluída.
+
+## Casos de decisão propostos após revisão
+
+- A recuperação bem-sucedida vale como requisito de um marco anterior para a vitória com concessões. Preservar no histórico os marcos contornados. Se a recuperação falhar, permitir outra abordagem ou desistência. O último marco permanece bloqueado até cumprir o requisito. Recusar confirmação não altera o estado.
+- A contenção é uma exceção à regra de vitória normal. Mesmo sem marcos prévios, uma intervenção confirmada pode evitar a consequência, sempre com concessões. Se falhar no teste, mostrar o custo e oferecer uma última escolha entre uma saída parcial com concessão explícita e deixar a consequência acontecer. A saída parcial protege o protagonista, mas a ameaça se concretiza. Ambas encerram o arco após confirmação. Erro técnico nunca conta como falha do personagem.
+- No infantil, cada marco resolvido ou contornado com ajuda avança uma etapa da celebração. O terceiro é o encerramento. Antes de confirmar, permitir voltar às missões pendentes. Desistir significa escolher um final feliz abreviado com ajuda dos amigos. Não há derrota, ameaça armada nem espera por calendário.
+- O epílogo usa modelos locais com fatos públicos, inclusive o custo das escolhas. Fragmentos do dossiê que revelariam segredos ficam de fora. Resolver os três marcos sem contorno produz o final completo. Contornar ou precisar de recuperação produz o final com concessões.
+
+## Integração e recuperação
+
+- Comandos de diário, passagem de tempo, coleta e decisões explícitas são locais. Para a resolução narrativa, usar GM_MODEL na ação enviada, dentro da cota da mesa e da confirmação vigente. Não fazer chamadas extras de avaliação. Quando houver risco, reaproveitar teste e revelação do PR #7, persistir o resultado e só então narrar. Permitir retomada sem sortear de novo. Falha de geração não concede progresso. Com mock, oferecer respostas determinísticas suficientes para jogar até o fim sem rede.
+- Validar titularidade, modo, fase, versão e ID do pedido. Vincular evidência ao turno e ao alvo autorizado pelo servidor. Registrar decisões, progresso, custódia, crédito e eventos públicos em transações atômicas. Bloquear comandos incompatíveis com decisão pendente. Duplicatas retornam o mesmo efeito, conflitos não alteram o mundo. Replay público sem IA reconstrói projeções conhecidas. Não incluir critérios ocultos, relógio privado ou dossiê em falas, embeddings, biblioteca ou logs. NPCs recebem apenas o que presenciaram conforme PR #8.
+- Campanhas antigas aproveitam somente pistas com origem confirmada no estado já salvo. Não inventar testemunhas, pagamentos, dias anteriores ou marcos alcançados. Aguardar a conclusão de ações pendentes antes da inicialização. Preservar a demonstração da chave. Interface acessível por teclado e celular.
+- A implementação escolhe tabelas, nomes de comandos, componentes e disposição do diário.
+
+## Aceite
+
+- Jogar em mock do primeiro turno ao epílogo com e sem secundárias. Exercitar oferta ignorada, recusa, retomada, pista repetida, solução recusada, cobrança duplicada e ficha desatualizada.
+- Demonstrar consequência armada, contenção, derrota explícita, recuperação e final infantil. Validar que conversas, deslocamento, consultas e reinício não aceleram o relógio.
+- Testar duas abas, outra sessão, dados ocultos, retomada após falha do provedor, replay, simulação isolada e campanhas anteriores. Usar sentinelas para segredos e HTTP local sem custo externo.

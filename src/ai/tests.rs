@@ -282,6 +282,8 @@ async fn adventure_recovery() {
         let mut cfg = provider::fixture(&base);
         if n == 1 {
             cfg.budget = 4
+        } else if n >= 2 {
+            cfg.budget = -1;
         }
         let revision = cfg.revision;
         let api = serve(
@@ -291,6 +293,20 @@ async fn adventure_recovery() {
         )
         .await;
         let path = format!("{api}/api/campaigns/{c}/dossier");
+        if n == 2 {
+            let view: Value = client
+                .get(&path)
+                .header("x-session", who.to_string())
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert!(view["remaining"].is_null());
+            assert_eq!(view["failure"], "quota_restored");
+            assert_eq!(view["action"], "resume");
+        }
         let id = Id::new_v4();
         let body = json!({"id":id,"revision":revision,"version":1,"action":if n==0{"start"}else{"resume"},"confirmed":true,"batch":batch});
         let r = client
@@ -401,7 +417,9 @@ async fn scene_recovery() {
         .unwrap();
     query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns").execute(&p).await.unwrap();
     let mut book = story::sample(false);
-    book[1][0]["goal"] = json!("sentinelaSecreta");
+    // The first goal is public from PR 9. Future goals and all criteria stay private.
+    book[1][1]["goal"] = json!("sentinelaSecreta");
+    book[1][0]["when"] = json!("sentinelaSecretaCritério");
     query("insert into dossiers(c,mock,version,input,destination,revision,model,state,parts,batch,lease,expires) values($1,false,1,'{}','',gen_random_uuid(),'mestre','ready',$2,gen_random_uuid(),gen_random_uuid(),now())").bind(c).bind(book).execute(&p).await.unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
     let count = hits.clone();
@@ -698,4 +716,412 @@ fn hears_name_without_granting_presence() {
     assert_eq!(g["present"], 0);
     assert_eq!(g["turns"][0]["target"], 0);
     assert!(turn::accept(&mut g, json!({"kind":"talk","text":"Oi"}), &Value::Null).is_err());
+}
+#[tokio::test]
+async fn slow_adventure() {
+    let base = serve(Router::new().route(
+        "/chat/completions",
+        post(|| async {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            Json(json!({"choices":[{"message":{"content":"{}"}}]}))
+        }),
+    ))
+    .await;
+    let cfg = provider::fixture(&base);
+    assert_eq!(cfg.generate("test").await.err(), Some("timeout"));
+    assert_eq!(
+        cfg.generate_long("test", 3).await.unwrap().text.as_deref(),
+        Some("{}")
+    );
+}
+
+#[test]
+fn unlimited_dossier_only() {
+    let cfg = Config::read(|k| {
+        if k == "DOSSIE_DAILY_LIMIT" {
+            "unlimited".into()
+        } else {
+            String::new()
+        }
+    });
+    assert!(cfg.error.is_none());
+    assert_eq!(cfg.budget, -1);
+    assert_eq!(cfg.limit, 10);
+    assert_eq!(cfg.scene_budget, 50);
+}
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn payment_replay() {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap();
+    let db = PgPool::connect(&url).await.unwrap();
+    let schema = format!("test_{}", Id::new_v4().simple());
+    query(&format!("create schema {schema}"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let opt = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", &schema)]);
+    let p = PgPool::connect_with(opt).await.unwrap();
+    sqlx::raw_sql(include_str!("../../schema.sql"))
+        .execute(&p)
+        .await
+        .unwrap();
+    let who = Id::new_v4();
+    let c = Id::new_v4();
+    let actor = Id::new_v4();
+    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
+        .bind(c)
+        .bind(who)
+        .bind(json!({"participants":[{"name":"Lua","role":"player"}],"audience":"adulto"}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into actors(c,id) values($1,$2)")
+        .bind(c)
+        .bind(actor)
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into sheets values($1,$2,$3)")
+        .bind(c)
+        .bind(actor)
+        .bind(json!({"name":"Lua","skills":["Equilíbrio"],"role":"Guia","gold":99,"level":1,"hp":10,"max":10,"conditions":[],"system":"D20","stats":[10,10,10,10,10,10]}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns").execute(&p).await.unwrap();
+    let book = story::sample(false);
+    let turns = json!([{"place":"Farol","text":"Investigação","clue":book[3][0]["hint"],"options":[]},{"place":"Praça","text":"Investigação","clue":book[3][1]["hint"],"options":[]}]);
+    let g = json!({"book":book,"serial":1,"phase":"ready","child":false,"found":[0,1],"present":0,"at":0,"turns":turns});
+    query("insert into dossiers(c,mock,version,input,destination,revision,model,state,parts,batch,lease,expires) values($1,false,1,'{}','',gen_random_uuid(),'mestre','ready',$2,gen_random_uuid(),gen_random_uuid(),now())").bind(c).bind(&book).execute(&p).await.unwrap();
+    query("insert into scenes(c,mock,seq,game) values($1,false,0,$2)")
+        .bind(c)
+        .bind(g)
+        .execute(&p)
+        .await
+        .unwrap();
+    query("update campaigns set version=2 where id=$1")
+        .bind(c)
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into events(c,seq,kind,payload) select c,2,'sheet',jsonb_build_object('sheet',body) from sheets where c=$1").bind(c).execute(&p).await.unwrap();
+    let base=serve(Router::new().route("/chat/completions",post(||async{
+ let response=json!({"kind":"look","text":"O grupo entregou o instrumento e os moradores confirmaram a entrega.","resolved":true});
+ Json(json!({"choices":[{"message":{"content":response.to_string()}}]}))
+ }))).await;
+    let cfg = provider::fixture(&base);
+    let api = serve(
+        scene::routes()
+            .layer(Extension(Arc::new(cfg)))
+            .with_state(p.clone()),
+    )
+    .await;
+    let path = format!("{api}/api/campaigns/{c}/scene");
+    let client = reqwest::Client::new();
+    let get = || async {
+        client
+            .get(&path)
+            .header("x-session", who.to_string())
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let mut s = get().await;
+    for k in ["accept", "solve", "approve", "pay"] {
+        let a = json!({"id":Id::new_v4(),"revision":s["revision"],"version":s["version"],"seq":s["seq"],"kind":k,"target":0,"confirmed":true,"text":if k=="solve"{"Entrego o instrumento"}else{""}});
+        for _ in 0..2 {
+            assert_eq!(
+                client
+                    .post(&path)
+                    .header("x-session", who.to_string())
+                    .json(&a)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                S::OK,
+                "{k} {s}"
+            );
+        }
+        for _ in 0..100 {
+            s = get().await;
+            if s["phase"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let mut h = HeaderMap::new();
+    h.insert("x-session", who.to_string().parse().unwrap());
+    let now = show(State(p.clone()), h.clone(), Path(c)).await.unwrap().0;
+    assert_eq!(now["sheet"]["gold"], 109);
+    assert_eq!(now, replay(State(p.clone()), h, Path(c)).await.unwrap().0);
+    assert!(!now.to_string().contains("Névoa musical"));
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn incremental_recovery() {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap();
+    let db = PgPool::connect(&url).await.unwrap();
+    let schema = format!("test_{}", Id::new_v4().simple());
+    query(&format!("create schema {schema}"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let opt = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", &schema)]);
+    let p = PgPool::connect_with(opt).await.unwrap();
+    sqlx::raw_sql(include_str!("../../schema.sql"))
+        .execute(&p)
+        .await
+        .unwrap();
+    let who = Id::new_v4();
+    let c = Id::new_v4();
+    let actor = Id::new_v4();
+    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
+        .bind(c)
+        .bind(who)
+        .bind(json!({"participants":[],"audience":"adulto"}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into actors(c,id) values($1,$2)")
+        .bind(c)
+        .bind(actor)
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into sheets values($1,$2,$3)")
+        .bind(c)
+        .bind(actor)
+        .bind(json!({"name":"Lua","skills":[],"role":"Guia","gold":99,"notes":"privado"}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns").execute(&p).await.unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let base=serve(Router::new().route("/chat/completions",post(move|Json(body):Json<Value>|{
+ let i=count.fetch_add(1,Ordering::SeqCst);
+ async move{
+ if i<4{return S::BAD_GATEWAY.into_response()}
+ let i=i-3;
+ let prompt=body["messages"][0]["content"].as_str().unwrap();
+ let template=prompt.lines().last().unwrap().strip_prefix("Formato: ").unwrap();
+ let v:Value=serde_json::from_str(template).unwrap();
+ if i==1{assert_eq!(v.as_object().unwrap().len(),4)}
+ if i==2||i==3{assert_eq!(v.as_object().unwrap().len(),2)}
+ if i==4{assert!(v.get("/0/goal").is_some())}
+ assert_eq!(body["stream"],true);
+ let reason=if i==1{"length"}else{"stop"};
+ if i!=2 {
+    let event=json!({"choices":[{"finish_reason":reason,"delta":{"content":template}}],"usage":{"prompt_tokens":10,"completion_tokens":20}});
+    return ([("content-type","text/event-stream")],format!("data: {event}\n\ndata: [DONE]\n\n")).into_response()
+ }
+ // A provider may ignore stream=true and return a single completion.
+ Json(json!({"choices":[{"finish_reason":reason,"message":{"content":template}}],"usage":{"prompt_tokens":10,"completion_tokens":20}})).into_response()
+ }
+ }))).await;
+    let client = reqwest::Client::new();
+    let mut batch = Value::Null;
+    for phase in 0..4 {
+        let mut cfg = provider::fixture(&base);
+        cfg.incremental = true;
+        cfg.streaming = true;
+        cfg.dossier_retries = if phase == 0 { 1 } else { 2 };
+        cfg.budget = if phase == 2 { 6 } else { -1 };
+        let revision = cfg.revision;
+        let cfg = Arc::new(cfg);
+        if phase == 3 {
+            // Startup must leave a paused job alone, even with a larger budget.
+            dossier::recover(&p, cfg.clone()).await.unwrap();
+            let status = || async {
+                query_scalar::<_, String>("select state from dossiers where c=$1")
+                    .bind(c)
+                    .fetch_one(&p)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(status().await, "paused");
+            // Simulate the old process exiting with an active, expired batch.
+            query("update dossiers set state='running',batch_started=now()-interval '1 minute' where c=$1").bind(c).execute(&p).await.unwrap();
+            let mut expired = provider::fixture(&base);
+            expired.total = 1;
+            dossier::recover(&p, Arc::new(expired)).await.unwrap();
+            for _ in 0..100 {
+                if status().await == "paused" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(status().await, "paused");
+            let failure: String = query_scalar("select failure from dossiers where c=$1")
+                .bind(c)
+                .fetch_one(&p)
+                .await
+                .unwrap();
+            assert_eq!(failure, "total_timeout");
+            query(
+                "update dossiers set state='running',batch_started=now(),failure=null where c=$1",
+            )
+            .bind(c)
+            .execute(&p)
+            .await
+            .unwrap();
+            dossier::recover(&p, Arc::new(provider::fixture("http://other.invalid")))
+                .await
+                .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 6);
+            dossier::recover(&p, cfg.clone()).await.unwrap();
+            dossier::recover(&p, cfg.clone()).await.unwrap();
+        }
+        let api = serve(
+            dossier::routes()
+                .layer(Extension(cfg))
+                .with_state(p.clone()),
+        )
+        .await;
+        let path = format!("{api}/api/campaigns/{c}/dossier");
+        let id = Id::new_v4();
+        let a = json!({"id":id,"version":1,"revision":revision,"confirmed":true,"batch":batch,"action":if phase==0{"start"}else{"resume"}});
+        batch = json!(id);
+        for _ in 0..if phase == 3 { 0 } else { 2 } {
+            assert_eq!(
+                client
+                    .post(&path)
+                    .header("x-session", who.to_string())
+                    .json(&a)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                S::OK
+            );
+        }
+        let mut state = Value::Null;
+        for _ in 0..500 {
+            state = client
+                .get(&path)
+                .header("x-session", who.to_string())
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert!(!state.to_string().contains("Farol"));
+            if phase == 1 && state["state"] == "running" && state["retry"] == 1 {
+                let stop = json!({"id":Id::new_v4(),"version":1,"revision":revision,"confirmed":true,"batch":batch,"action":"stop"});
+                state = client
+                    .post(&path)
+                    .header("x-session", who.to_string())
+                    .json(&stop)
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                break;
+            }
+            if state["state"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if phase == 0 {
+            assert_eq!(state["state"], "paused");
+            assert_eq!(state["failure"], "gateway");
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        } else if phase == 1 {
+            assert_eq!(state["failure"], "stopped");
+            tokio::time::sleep(Duration::from_millis(2150)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+        } else if phase == 2 {
+            assert_eq!(state["failure"], "quota", "{state}");
+            assert_eq!(state["piece"], 1);
+            assert_eq!(state["pieces"], 2);
+        } else {
+            assert_eq!(state["state"], "ready", "{state}");
+            assert_eq!(calls.load(Ordering::SeqCst), 19);
+            let parts: Value = query_scalar("select parts from dossiers where c=$1")
+                .bind(c)
+                .fetch_one(&p)
+                .await
+                .unwrap();
+            assert_eq!(parts, story::sample(false));
+        }
+    }
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn streaming_dossier() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = provider::fixture(&format!("http://{}", listener.local_addr().unwrap()));
+    cfg.streaming = true;
+    cfg.idle = 1;
+    let server = tokio::spawn(async move {
+        for i in 0..4 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..n]).contains("\"stream\":true"));
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
+            for word in ["Lua", " e ", "sol"] {
+                let line = format!(
+                    "data: {}\r\n\r\n",
+                    json!({"choices":[{"delta":{"content":word}}]})
+                );
+                socket.write_all(&line.as_bytes()[..11]).await.unwrap();
+                socket.write_all(&line.as_bytes()[11..]).await.unwrap();
+                if i == 0 {
+                    tokio::time::sleep(Duration::from_millis(420)).await;
+                }
+                if i == 1 {
+                    for _ in 0..6 {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        let _ = socket.write_all(b": ping\n\n").await;
+                    }
+                    break;
+                }
+            }
+            if i == 0 || i == 2 {
+                let finish = if i == 0 { "stop" } else { "length" };
+                socket.write_all(format!("data: {}\n\ndata: [DONE]\n\n",json!({"choices":[{"finish_reason":finish}],"usage":{"completion_tokens":3}})).as_bytes()).await.unwrap();
+            }
+        }
+    });
+    let signal = std::sync::atomic::AtomicU64::new(0);
+    let a = cfg.stream("test", 1, &signal).await.unwrap();
+    assert_eq!(a.text.as_deref(), Some("Lua e sol"));
+    assert_eq!(a.output, Some(3));
+    assert_eq!(
+        cfg.stream("test", 1, &signal).await.err(),
+        Some("idle_timeout")
+    );
+    assert!(cfg.stream("test", 1, &signal).await.unwrap().truncated);
+    assert_eq!(
+        cfg.stream("test", 1, &signal).await.err(),
+        Some("truncated")
+    );
+    server.await.unwrap();
 }

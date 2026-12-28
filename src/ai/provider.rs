@@ -1,3 +1,4 @@
+mod stream;
 use super::{Operation, Role};
 use reqwest::{Client, Url, header::HeaderValue, redirect::Policy};
 use serde_json::{Value, json};
@@ -15,10 +16,16 @@ pub struct Config {
     pub limit: i32,
     pub budget: i32,
     pub cap: u64,
+    pub incremental: bool,
+    pub auto_continue: bool,
+    pub dossier_retries: u32,
     pub scene_cap: u64,
     pub embedding: String,
     pub embed_limit: i64,
     pub scene_budget: i64,
+    pub streaming: bool,
+    pub idle: u64,
+    pub total: u64,
     pub timeout: u64,
     pub retries: u32,
     pub error: Option<&'static str>,
@@ -35,6 +42,7 @@ enum Adapter {
 }
 #[derive(Default)]
 pub struct Answer {
+    pub truncated: bool,
     pub text: Option<String>,
     pub input: Option<i64>,
     pub output: Option<i64>,
@@ -51,10 +59,16 @@ impl Config {
             limit: 0,
             budget: 10,
             cap: 2048,
+            incremental: false,
+            auto_continue: true,
+            dossier_retries: 0,
             scene_cap: 1024,
             scene_budget: 50,
             embedding: String::new(),
             embed_limit: 50,
+            streaming: false,
+            idle: 180,
+            total: 0,
             timeout: 120,
             retries: 0,
             error: None,
@@ -84,7 +98,25 @@ impl Config {
                 .filter(|n| (min..=max).contains(n))
                 .ok_or(field)
         };
-        self.budget = number("DOSSIE_DAILY_LIMIT", 10, 0, 1000000)? as i32;
+        self.budget = if get("DOSSIE_DAILY_LIMIT")
+            .trim()
+            .eq_ignore_ascii_case("unlimited")
+        {
+            -1
+        } else {
+            number("DOSSIE_DAILY_LIMIT", 10, 0, 1000000)? as i32
+        };
+        self.incremental = match get("DOSSIE_GENERATION_MODE").trim() {
+            "" | "classic" => false,
+            "incremental" => true,
+            _ => return Err("DOSSIE_GENERATION_MODE"),
+        };
+        self.auto_continue = match get("DOSSIE_AUTO_CONTINUE").trim() {
+            "" | "true" => true,
+            "false" => false,
+            _ => return Err("DOSSIE_AUTO_CONTINUE"),
+        };
+        self.dossier_retries = number("DOSSIE_MAX_RETRIES", 0, 0, 5)? as u32;
         self.cap = number("DOSSIE_MAX_TOKENS", 2048, 1, 16384)?;
         self.scene_cap = number("MESA_MAX_TOKENS", 1024, 1, 16384)?;
         self.embed_limit = number("EMBEDDING_DAILY_LIMIT", 50, 0, 1_000_000).unwrap_or(0) as i64;
@@ -99,7 +131,14 @@ impl Config {
         self.scene_budget = number("MESA_DAILY_LIMIT", 50, 0, 1000000)? as i64;
         self.limit = number("AI_DAILY_TEST_LIMIT", 10, 0, i32::MAX as u64)? as i32;
         self.retries = number("AI_MAX_RETRIES", 0, 0, 3)? as u32;
-        self.timeout = number("AI_TIMEOUT_SECONDS", 120, 1, 300)?;
+        self.streaming = match get("AI_STREAMING").trim() {
+            "" | "false" => false,
+            "true" => true,
+            _ => return Err("AI_STREAMING"),
+        };
+        self.idle = number("AI_IDLE_TIMEOUT_SECONDS", 180, 1, 3600)?;
+        self.total = number("DOSSIE_TOTAL_TIMEOUT_SECONDS", 0, 0, 31_536_000)?;
+        self.timeout = number("AI_TIMEOUT_SECONDS", 120, 1, 3600)?;
         if self.mode == "mock" {
             self.adapter = Adapter::Mock;
             self.models = ["Simulador".into(), "Simulador".into(), "Simulador".into()];
@@ -180,7 +219,6 @@ impl Config {
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy()
-            .timeout(Duration::from_secs(self.timeout))
             .build()
             .map_err(|_| "AI_MODE")?;
         self.adapter = Adapter::Http { client, base, key };
@@ -197,9 +235,15 @@ impl Config {
             0
         };
         for attempt in 0..=attempts {
-            let result = self.adapter.invoke(op, model, PROMPT, 64).await;
+            let result = self
+                .adapter
+                .invoke(op, model, PROMPT, 64, self.timeout, None)
+                .await;
             if attempt == attempts
-                || !matches!(result, Err("unavailable" | "timeout" | "rate_limited"))
+                || !matches!(
+                    result,
+                    Err("unavailable" | "timeout" | "upstream_timeout" | "rate_limited")
+                )
             {
                 return result;
             }
@@ -219,7 +263,15 @@ fn tokens(v: &Value) -> Option<i64> {
     v.as_i64().filter(|n| *n >= 0)
 }
 impl Adapter {
-    async fn invoke(&self, op: Operation, model: &str, prompt: &str, cap: u64) -> Outcome {
+    async fn invoke(
+        &self,
+        op: Operation,
+        model: &str,
+        prompt: &str,
+        cap: u64,
+        timeout: u64,
+        stream: Option<stream::Stream<'_>>,
+    ) -> Outcome {
         let (client, base, key) = match self {
             Self::Disabled => return Err("invalid"),
             Self::Mock => {
@@ -236,30 +288,43 @@ impl Adapter {
             client.get(format!("{base}/models"))
         } else {
             client.post(format!("{base}/chat/completions")).json(&json!({
- "model":model,"stream":false,"max_tokens":cap,"messages":[{"role":"user","content":prompt}]
+ "model":model,"stream":stream.is_some(),"max_tokens":cap,"messages":[{"role":"user","content":prompt}]
  }))
         };
         if !key.is_empty() {
             request = request.bearer_auth(key);
         }
-        let mut response = request.send().await.map_err(failure)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+        if stream.is_none() {
+            request = request.timeout(Duration::from_secs(timeout));
+        }
+        let mut response = tokio::time::timeout_at(deadline, request.send())
+            .await
+            .map_err(|_| "timeout")?
+            .map_err(failure)?;
         match response.status().as_u16() {
             200..=299 => {}
             401 | 403 => return Err("auth"),
             404 | 405 | 501 if connection => return Err("unsupported"),
             404 => return Err("missing"),
+            408 | 504 => return Err("upstream_timeout"),
             429 => return Err("rate_limited"),
+            502 if prompt != PROMPT => return Err("gateway"),
             500..=599 => return Err("unavailable"),
             _ => return Err("refused"),
         }
-        let mut bytes = vec![];
-        while let Some(chunk) = response.chunk().await.map_err(failure)? {
-            if bytes.len() + chunk.len() > LIMIT {
-                return Err("oversize");
+        let data: Value = if let Some(reader) = stream {
+            reader.read(response, deadline).await?
+        } else {
+            let mut bytes = vec![];
+            while let Some(chunk) = response.chunk().await.map_err(failure)? {
+                if bytes.len() + chunk.len() > LIMIT {
+                    return Err("oversize");
+                }
+                bytes.extend_from_slice(&chunk)
             }
-            bytes.extend_from_slice(&chunk)
-        }
-        let data: Value = serde_json::from_slice(&bytes).map_err(|_| "malformed")?;
+            serde_json::from_slice(&bytes).map_err(|_| "malformed")?
+        };
         if connection {
             let list = data["data"].as_array().ok_or("malformed")?;
             if !list.iter().any(|v| v["id"] == model) {
@@ -274,6 +339,10 @@ impl Adapter {
             .filter(|s| !s.is_empty() && (key.is_empty() || !s.contains(key)) && !s.contains(base));
         // A provider may count reasoning tokens without producing visible text.
         Ok(Answer {
+            truncated: matches!(
+                data["choices"][0]["finish_reason"].as_str(),
+                Some("length" | "max_tokens")
+            ),
             text: text.map(|s| {
                 if prompt == PROMPT {
                     s.chars().take(512).collect()
@@ -302,6 +371,8 @@ impl Config {
                 &self.models[usize::from(talk)],
                 prompt,
                 self.scene_cap,
+                self.timeout,
+                None,
             )
             .await
     }
@@ -361,9 +432,39 @@ impl Config {
         }
         Some(result)
     }
-    pub async fn generate(&self, prompt: &str) -> Outcome {
+    pub async fn stream(
+        &self,
+        prompt: &str,
+        timeout: u64,
+        activity: &std::sync::atomic::AtomicU64,
+    ) -> Outcome {
         self.adapter
-            .invoke(Operation::Generate, &self.models[0], prompt, self.cap)
+            .invoke(
+                Operation::Generate,
+                &self.models[0],
+                prompt,
+                self.cap,
+                timeout,
+                Some(stream::Stream {
+                    idle: self.idle,
+                    activity,
+                }),
+            )
+            .await
+    }
+    pub async fn generate(&self, prompt: &str) -> Outcome {
+        self.generate_long(prompt, self.timeout).await
+    }
+    pub async fn generate_long(&self, prompt: &str, timeout: u64) -> Outcome {
+        self.adapter
+            .invoke(
+                Operation::Generate,
+                &self.models[0],
+                prompt,
+                self.cap,
+                timeout,
+                None,
+            )
             .await
     }
 }
@@ -461,7 +562,10 @@ mod tests {
             Some("AI_BASE_URL")
         );
         for (field, value) in [
-            ("AI_TIMEOUT_SECONDS", "301"),
+            ("AI_TIMEOUT_SECONDS", "3601"),
+            ("AI_STREAMING", "invalid"),
+            ("AI_IDLE_TIMEOUT_SECONDS", "0"),
+            ("DOSSIE_TOTAL_TIMEOUT_SECONDS", "-1"),
             ("AI_DAILY_TEST_LIMIT", "-1"),
             ("AI_MAX_RETRIES", "4"),
         ] {

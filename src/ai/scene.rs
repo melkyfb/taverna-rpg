@@ -51,6 +51,10 @@ impl Game {
                 .await
                 .map_err(private)?;
         }
+        progress::init(&mut g, &sheet["gold"]);
+        if !mock && !g["journal"].is_null() {
+            g["journal"]["gold"] = sheet["gold"].clone()
+        }
         let game = Self {
             c,
             mock,
@@ -70,7 +74,20 @@ impl Game {
         publish: bool,
     ) -> Result<(), S> {
         self.seq += 1;
+        if publish {
+            progress::init(&mut self.g, &self.sheet["gold"]);
+            progress::sync(&mut self.g);
+        }
         if publish && !self.mock {
+            if self.g["journal"]["gold"] != self.sheet["gold"] {
+                self.sheet["gold"] = self.g["journal"]["gold"].clone();
+                query("update sheets set body=$2 where c=$1")
+                    .bind(self.c)
+                    .bind(&self.sheet)
+                    .execute(&mut **t)
+                    .await
+                    .map_err(private)?;
+            }
             let turn = self.g["turns"].as_array().unwrap().last().unwrap();
             let v: i64 = query_scalar(
                 "update campaigns set version=version+1 where id=$1 returning version",
@@ -82,7 +99,7 @@ impl Game {
             query("insert into events(c,seq,kind,payload) values($1,$2,'scene',$3)")
                 .bind(self.c)
                 .bind(v)
-                .bind(json!({"scene":turn}))
+                .bind(json!({"scene":turn,"journal":self.g["journal"]}))
                 .execute(&mut **t)
                 .await
                 .map_err(private)?;
@@ -105,7 +122,7 @@ impl Game {
         let revealed = !g["roll"].is_null() && g["phase"] != "hidden";
         let vectors = retrieval::status(t, cfg, g).await?;
         Ok(Json(
-            json!({"vectors":vectors,"npcModel":cfg.models[1],"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":g["turns"],"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
+            json!({"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":g["turns"],"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
         ))
     }
     fn transition(&mut self, a: &Cmd) -> Result<bool, S> {
@@ -120,7 +137,11 @@ impl Game {
                 return Err(BAD);
             }
             g["present"] = json!(a.target);
+            progress::sync(g);
             return Ok(false);
+        }
+        if let Some(run) = progress::command(g, &a.kind, a.target, &a.text)? {
+            return Ok(run);
         }
         match (g["phase"].as_str().unwrap(), a.kind.as_str()) {
             ("idle", "open") => g["action"] = json!(""),
@@ -205,11 +226,15 @@ async fn send(
         || a.seq != game.seq
         || a.revision != cfg.revision
         || cfg.error.is_some()
-        || !matches!(a.kind.as_str(), "act" | "talk") && !a.text.is_empty()
+        || !matches!(
+            a.kind.as_str(),
+            "act" | "talk" | "advance" | "solve" | "recover" | "intervene"
+        ) && !a.text.is_empty()
     {
         return Err(BAD);
     }
     if query_scalar::<_,bool>("select exists(select 1 from rolls where c=$1 and revealed_at is null) or exists(select 1 from dossiers where c=$1 and state='running' and expires>clock_timestamp())").bind(c).fetch_one(&mut *t).await.map_err(private)?{return Err(BAD)}
+    let before = game.g["turns"].as_array().unwrap().len();
     let mut run = game.transition(&a)?;
     let token = Id::new_v4();
     if run && !game.mock {
@@ -242,7 +267,7 @@ async fn send(
         .execute(&mut *t)
         .await
         .map_err(private)?;
-    let publish = matches!(a.kind.as_str(), "confirm" | "settle");
+    let publish = game.g["turns"].as_array().unwrap().len() > before;
     game.save(&mut t, &cfg, run.then_some(token), publish)
         .await?;
     let out = game
