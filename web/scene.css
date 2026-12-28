@@ -72,3 +72,30 @@
 .scene .meter {
   font: 13px system-ui;
 }
+.scene .routes {
+  background: #15201d99;
+  border-block: 1px solid #b58b5455;
+  padding: 4px 14px 14px;
+  text-align: left;
+}
+.scene .routes summary {
+  padding-inline: 0;
+}
+.scene .routes ul {
+  margin: 0 0 12px;
+  padding-inline-start: 20px;
+  line-height: 1.6;
+}
+.scene .routes [aria-current] {
+  color: #f4d594;
+}
+.scene .routes .choices {
+  margin-top: 6px;
+}
+.scene .speakers {
+  margin-bottom: 10px;
+}
+.scene .choices button {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

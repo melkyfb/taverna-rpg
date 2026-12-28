@@ -120,6 +120,21 @@ Por padrão, `MESA_DAILY_LIMIT=50` limita tentativas reais por instalação e di
 
 Em ambiente descartável com `AI_MODE=mock`, rode `python3 -B tests/scene.py` para verificar a mesa. O teste Rust `scene_recovery` usa um servidor HTTP de loopback e o PostgreSQL descartável de `TEST_DATABASE_URL`.
 
+## Descobrir lugares e voltar
+
+Na aventura infantil em simulação, comece no Farol e experimente este percurso.
+
+1. Em **Agir**, escreva “Procuro uma padaria para trabalhar”. Abra **Lugares descobertos** para conferir o mapa. Em **Saídas daqui**, escolha **Ir para Padaria da Ponte**.
+2. Escolha **Falar com Davi** e envie uma mensagem. Marta também está em cena, mas a fala fica na memória de Davi. Use **Agir** para voltar a explorar.
+3. Investigue e confirme a busca. Abra **Diário e inventário** e aceite a missão da farinha. Volte ao Farol e investigue até encontrar o rastro de farinha. Outra pista pode aparecer primeiro.
+4. Volte à padaria. Com as duas pistas, descreva a solução em **Sua intervenção**, escolha **Resolver missão** e confirme a resolução. Reabra o diário e clique em **Receber recompensa**.
+
+O simulador também reconhece “Procuro uma biblioteca”. Para caminhos desconhecidos, experimente “Caminhar”. Só destinos conhecidos e ligados ao local atual têm botão de viagem. Consultar o mapa, viajar por esses botões e recarregar a página não geram chamadas ao modelo.
+
+Cada ação de exploração pode revelar uma ligação de ida e volta, até dois moradores, uma facção, um antagonista e uma missão opcional com duas pistas. O Mestre faz a proposta na própria narração e o motor valida os vínculos. O modo infantil usa o catálogo. Os planos privados não aparecem no mapa nem avançam em segundo plano. As descobertas ficam na partida, sem alterar o Caderno. O sistema não simula comércio, contratação ou salário.
+
+Em ambiente descartável com `AI_MODE=mock`, execute `python3 -B tests/world.py` para verificar o percurso, a memória e o pagamento único.
+
 ## Memória dos personagens
 
 **Agir** envia uma intenção ao Mestre. **Falar com** escolhe o personagem que vai ouvir sua mensagem. Confira **Em cena** antes de enviar. O Mestre pode usar as ações e falas públicas da mesa para manter a continuidade. O pedido ao NPC inclui somente o perfil dele, local, mensagem dirigida a ele e até seis lembranças autorizadas. Mesmo quando o NPC herda o modelo do Mestre, a aplicação monta pedidos separados. O modelo pode inventar detalhes.

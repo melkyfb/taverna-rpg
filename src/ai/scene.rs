@@ -122,7 +122,7 @@ impl Game {
         let revealed = !g["roll"].is_null() && g["phase"] != "hidden";
         let vectors = retrieval::status(t, cfg, g).await?;
         Ok(Json(
-            json!({"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":g["turns"],"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
+            json!({"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"world":started.then(||world::public(g)),"people":memory::present_all(g),"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":g["turns"],"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
         ))
     }
     fn transition(&mut self, a: &Cmd) -> Result<bool, S> {
@@ -147,7 +147,7 @@ impl Game {
             ("idle", "open") => g["action"] = json!(""),
             ("ready", "talk") if !a.text.trim().is_empty() && a.text.chars().count() <= 2000 => {
                 let target = a.target.ok_or(BAD)?;
-                if memory::present(g).is_none_or(|v| v["id"] != target) {
+                if !memory::present_all(g).iter().any(|v| v["id"] == target) {
                     return Err(BAD);
                 }
                 g["action"] = json!(a.text.trim());
