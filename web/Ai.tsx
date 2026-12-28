@@ -6,6 +6,7 @@ const roles = { gm: "Mestre", npc: "NPC", summary: "Resumo" };
 const modes: Record<string, string> = {
   mock: "Simulado",
   remote: "Remoto",
+  docker: "Docker externo",
   local: "Local",
   invalid: "Inválido",
 };
@@ -84,12 +85,13 @@ export function Ai({ back }: { back: () => void }) {
   }, []);
   async function test(operation: Operation) {
     if (!info || busy) return;
-    const remote = info.mode === "remote" && operation === "generate";
+    const remote =
+      ["remote", "docker"].includes(info.mode) && operation === "generate";
     const model = info.models[roleKeys.indexOf(role)];
     if (
       remote &&
       !confirm(
-        "Enviar uma frase de teste ao provedor remoto? A geração pode ser cobrada.\n" +
+        "Enviar uma frase de teste ao provedor configurado? A geração pode ser cobrada.\n" +
           roles[role] +
           " · " +
           model +
@@ -122,7 +124,8 @@ export function Ai({ back }: { back: () => void }) {
       if (code === "409")
         warn("A configuração mudou. Confira o modelo e confirme novamente.");
       else if (code === "429") warn("Limite diário de gerações atingido.");
-      else if (code === "403") warn("Confirme o envio para o provedor remoto.");
+      else if (code === "403")
+        warn("Confirme o envio para o provedor configurado.");
       else {
         try {
           show(await request("/api/ai/tests/" + id));
@@ -195,8 +198,8 @@ export function Ai({ back }: { back: () => void }) {
                   <p>
                     {!real
                       ? "Respostas simuladas. Nenhuma chamada ao provedor."
-                      : info.mode === "remote"
-                        ? "A geração remota pode ser cobrada. Apenas uma frase de teste será enviada."
+                      : ["remote", "docker"].includes(info.mode)
+                        ? "A geração pode ser cobrada. Apenas uma frase de teste será enviada."
                         : "Ollama local · sem envio de dados da campanha."}
                   </p>
                   <div className="line">

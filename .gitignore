@@ -22,3 +22,7 @@ coverage/
 /models/
 *.dump
 *.gguf
+
+# Conexão local opcional ao provedor de IA
+/compose.override.yaml
+/compose.override.yaml.disabled

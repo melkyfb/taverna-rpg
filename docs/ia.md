@@ -30,6 +30,36 @@ AI_API_KEY=
 
 Execute `docker compose --profile local up -d --force-recreate app` com o serviço ollama já ativo. Se parar a pilha inteira, use `docker compose --profile local up -d` para subir ambos. Confira o nome do modelo e o tempo de carregamento se a geração falhar. [Compatibilidade do Ollama](https://docs.ollama.com/api/openai-compatibility) e [execução local](https://docs.ollama.com/faq).
 
+## Servidor de IA em outro Docker Compose
+
+Para uma API compatível com Chat Completions no mesmo computador, use o nome completo do container e a porta TCP publicada em 127.0.0.1. O exemplo abaixo usa FreeLLMAPI. Confirme que a chave pertence a esse serviço e que GM_MODEL identifica um modelo disponível. Não use uma chave de outro provedor.
+
+```dotenv
+AI_MODE=local
+AI_BASE_URL=http://127.0.0.1:3001/v1
+AI_API_KEY=
+GM_MODEL=
+```
+
+Preencha os valores no .env e, na pasta da Taverna, execute:
+
+```sh
+python3 scripts/conectar_ia.py freellmapi-freellmapi-1 3001
+```
+
+O script confere o mapeamento do container indicado, cria a rede interna taverna-ia e conecta o provedor com o alias taverna-ia.invalid. O arquivo local compose.override.yaml conecta app a essa rede e informa a porta interna. O servidor só troca o destino quando o modo é local e a URL de loopback corresponde à porta selecionada. A configuração original da aplicação e o arquivo .env são preservados. O tráfego usa HTTP dentro da rede compartilhada. Use somente serviços de confiança. O acesso à rede externa pelo próprio provedor continua possível.
+
+Abra **Inteligência artificial** e confira o modo **Docker externo**. **Testar conexão** consulta a lista de modelos com autenticação quando há chave. A geração pede confirmação porque o servidor pode encaminhar pedidos pagos. Em caso de recriação do container do provedor, rode o script novamente para restaurar a associação de rede. O servidor de IA precisa escutar na interface de rede do container.
+
+Para desfazer, mova somente o arquivo gerado, selecione mock no .env e recrie app. Depois desconecte o provedor e remova a rede dedicada se não houver outros usuários:
+
+```sh
+mv compose.override.yaml compose.override.yaml.disabled
+docker compose up -d --force-recreate app
+docker network disconnect taverna-ia freellmapi-freellmapi-1
+docker network rm taverna-ia
+```
+
 ## Provedor remoto
 
 Use um provedor de confiança que aceite Chat Completions, autenticação Bearer e o parâmetro max_tokens. A URL base HTTPS deve incluir o prefixo da API, sem /models ou /chat/completions no fim. Os exemplos abaixo são fictícios. Preencha a chave somente no .env local. Não publique arquivos de ambiente ou a saída completa de docker compose config.

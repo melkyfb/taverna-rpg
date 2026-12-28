@@ -130,7 +130,7 @@ async fn run(
         return Err(S::SERVICE_UNAVAILABLE);
     }
     if a.operation == Operation::Generate && cfg.mode != "mock" {
-        if cfg.mode == "remote" && json!(a.confirmed) != role {
+        if matches!(cfg.mode, "remote" | "docker") && json!(a.confirmed) != role {
             return Err(S::FORBIDDEN);
         }
         let used: i64 = query_scalar(USED).fetch_one(&mut *t).await.map_err(db)?;
