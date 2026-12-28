@@ -84,7 +84,7 @@ flowchart LR
 - [x] Criar e retomar campanhas locais em uma biblioteca separada da demonstração.
 - [x] Testar modelos configuráveis e acompanhar consumo na biblioteca.
 - [x] Integrar o Mestre à campanha com exploração, diálogos e testes.
-- [ ] Validar a memória individual de cada personagem.
+- [x] Validar a memória individual de cada personagem.
 - [ ] Publicar uma demonstração jogável com uma aventura curta.
 
 O MVP será desenvolvido localmente. A avaliação de hospedagem na AWS fica para depois da validação da mesa.
@@ -116,3 +116,15 @@ O Mestre usa `GM_MODEL` e recebe contexto público dos últimos seis turnos, dad
 Por padrão, `MESA_DAILY_LIMIT=50` limita tentativas reais por instalação e dia UTC. `MESA_MAX_TOKENS=1024` limita a saída de cada chamada. A abertura, cada ação e a narração após revelar um teste podem consumir uma chamada cada. Não há reenvio automático. Uma retomada pode ser cobrada novamente. O ambiente continua local, com uma instância da API e identidade experimental por sessão.
 
 Em ambiente descartável com `AI_MODE=mock`, rode `python3 -B tests/scene.py` para verificar a mesa. O teste Rust `scene_recovery` usa um servidor HTTP de loopback e o PostgreSQL descartável de `TEST_DATABASE_URL`.
+
+## Memória dos personagens
+
+**Agir** envia uma intenção ao Mestre. **Falar com** escolhe o personagem que vai ouvir sua mensagem. Confira **Em cena** antes de enviar. O Mestre pode usar as ações e falas públicas da mesa para manter a continuidade. O pedido ao NPC inclui somente o perfil dele, local, mensagem dirigida a ele e até seis lembranças autorizadas. Mesmo quando o NPC herda o modelo do Mestre, a aplicação monta pedidos separados. O modelo pode inventar detalhes.
+
+Para experimentar em mock, inicie uma aventura, fale com Lia sobre uma ametista e mencione Teo. Caminhe até a praça. No **Escudo do Mestre**, confirme os spoilers e abra **Memória dos personagens**. Filtre por ametista e alterne entre os dois personagens. Abra um trecho para ver o turno, a autoria, o local e como o personagem soube. Conte a história a Teo e confira a nova origem. O simulador usa respostas fixas. A verificação da memória se faz no painel.
+
+Só falas concluídas e chegadas ou saídas observadas alimentam a memória dos NPCs. Citar alguém não torna essa pessoa testemunha. Nas partidas antigas, confirme a presença caso conheça o personagem ou continue a sós. Uma fala antiga identificável permanece com o autor. Sem testemunhas registradas, a aplicação não atribui a outros personagens o que o jogador escreveu.
+
+A busca textual funciona no PostgreSQL sem configuração adicional. Para busca por significado, veja [configuração da IA](docs/ia.md#busca-por-significado). O banco guarda também os textos e vetores. A sessão local compartilhada e o acesso direto ao banco não oferecem isolamento entre pessoas no mesmo computador.
+
+Para testar localmente em ambiente descartável, execute `python3 -B tests/memory.py` com a API em mock. O teste Rust `memory_privacy` usa HTTP de loopback. Com a extensão instalada no banco temporário, use `EXPECT_VECTOR=1 cargo test --locked memory_privacy -- --ignored` com `TEST_DATABASE_URL` definido para exigir a verificação vetorial.

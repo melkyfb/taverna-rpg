@@ -30,7 +30,8 @@ with m.ThreadPoolExecutor(2) as pool:
     list(pool.map(lambda _:t.call(p,a),range(2)))
 assert len(state()["turns"])==1
 t.call(p,a|dict(id=str(uuid4())),409)
-assert send("act","Conversar")["turns"][-1]["speaker"]=="Lia"
+t.call(p,body("talk","Olá")|dict(target=0))
+assert state()["turns"][-1]["speaker"]=="Lia"
 assert send("act","Investigar")["phase"]=="confirm"
 assert send("confirm")["turns"][-1]["clue"]
 assert send("act","Atravessar correndo")["phase"]=="test"

@@ -16,6 +16,8 @@ pub struct Config {
     pub budget: i32,
     pub cap: u64,
     pub scene_cap: u64,
+    pub embedding: String,
+    pub embed_limit: i64,
     pub scene_budget: i64,
     pub timeout: u64,
     pub retries: u32,
@@ -51,6 +53,8 @@ impl Config {
             cap: 2048,
             scene_cap: 1024,
             scene_budget: 50,
+            embedding: String::new(),
+            embed_limit: 50,
             timeout: 120,
             retries: 0,
             error: None,
@@ -83,6 +87,15 @@ impl Config {
         self.budget = number("DOSSIE_DAILY_LIMIT", 10, 0, 1000000)? as i32;
         self.cap = number("DOSSIE_MAX_TOKENS", 2048, 1, 16384)?;
         self.scene_cap = number("MESA_MAX_TOKENS", 1024, 1, 16384)?;
+        self.embed_limit = number("EMBEDDING_DAILY_LIMIT", 50, 0, 1_000_000).unwrap_or(0) as i64;
+        let model = get("EMBEDDING_MODEL").trim().to_string();
+        let secret = get("AI_API_KEY");
+        if model.len() <= 200
+            && !model.chars().any(char::is_control)
+            && (secret.is_empty() || !model.contains(&secret))
+        {
+            self.embedding = model;
+        }
         self.scene_budget = number("MESA_DAILY_LIMIT", 50, 0, 1000000)? as i64;
         self.limit = number("AI_DAILY_TEST_LIMIT", 10, 0, i32::MAX as u64)? as i32;
         self.retries = number("AI_MAX_RETRIES", 0, 0, 3)? as u32;
@@ -282,10 +295,71 @@ impl Config {
         };
         Sha256::digest(json!([self.mode, self.models[0], base]).to_string()).to_vec()
     }
-    pub async fn narrate(&self, prompt: &str) -> Outcome {
+    pub async fn narrate(&self, prompt: &str, talk: bool) -> Outcome {
         self.adapter
-            .invoke(Operation::Generate, &self.models[0], prompt, self.scene_cap)
+            .invoke(
+                Operation::Generate,
+                &self.models[usize::from(talk)],
+                prompt,
+                self.scene_cap,
+            )
             .await
+    }
+    pub fn vector_key(&self) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        Sha256::new()
+            .chain_update(self.destination())
+            .chain_update(self.embedding.as_bytes())
+            .finalize()
+            .to_vec()
+    }
+    pub async fn embed(&self, input: &[String]) -> Option<Vec<Vec<f32>>> {
+        let Adapter::Http { client, base, key } = &self.adapter else {
+            return None;
+        };
+        if self.embedding.is_empty() || input.len() > 9 {
+            return None;
+        }
+        let mut req = client
+            .post(format!("{base}/embeddings"))
+            .timeout(Duration::from_secs(3))
+            .json(&json!({"model":self.embedding,"input":input}));
+        if !key.is_empty() {
+            req = req.bearer_auth(key)
+        }
+        let mut response = req.send().await.ok()?.error_for_status().ok()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk)
+        }
+        let data: Value = serde_json::from_slice(&bytes).ok()?;
+        let rows = data["data"].as_array()?;
+        if rows.len() != input.len() {
+            return None;
+        }
+        let mut result = vec![vec![]; input.len()];
+        let mut dims = None;
+        for row in rows {
+            let index = usize::try_from(row["index"].as_u64()?).ok()?;
+            let dst = result.get_mut(index)?;
+            if !dst.is_empty() {
+                return None;
+            }
+            let v: Vec<f32> = serde_json::from_value(row["embedding"].clone()).ok()?;
+            let norm = v.iter().map(|n| n * n).sum::<f32>();
+            if v.len() > 8192
+                || !norm.is_finite()
+                || norm <= 0.
+                || dims.replace(v.len()).is_some_and(|d| d != v.len())
+            {
+                return None;
+            }
+            *dst = v;
+        }
+        Some(result)
     }
     pub async fn generate(&self, prompt: &str) -> Outcome {
         self.adapter

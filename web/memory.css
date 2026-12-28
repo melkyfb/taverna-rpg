@@ -1,0 +1,49 @@
+.memories {
+  padding: 15px 0;
+  margin: 18px 0;
+  border-block: 1px solid #746341;
+}
+.memories label {
+  display: block;
+  margin: 12px 0;
+}
+.memories input,
+.memories select {
+  display: block;
+  width: 100%;
+  padding: 12px;
+  margin-top: 6px;
+  background: #101614;
+  color: #faf0d7;
+  border: 1px solid #746341;
+  font-size: 16px;
+}
+.memories summary {
+  padding: 14px;
+  background: #10161488;
+  margin: 6px 0;
+}
+.memories summary span {
+  display: block;
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}
+.memories p,
+.scene .memoryStatus {
+  font: 14px/1.6 system-ui;
+  color: #d7b778;
+}
+.scene .optin {
+  display: block;
+  text-align: left;
+  font: 15px/1.5 system-ui;
+  margin: 14px 0;
+}
+.scene .optin input {
+  width: auto;
+  margin-right: 10px;
+}
+.scene button[aria-pressed="true"] {
+  background: #ebc785;
+  color: #18211c;
+}

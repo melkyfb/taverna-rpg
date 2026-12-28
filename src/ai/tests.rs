@@ -496,3 +496,206 @@ async fn scene_recovery() {
         .await
         .unwrap();
 }
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn memory_privacy() {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap();
+    let db = PgPool::connect(&url).await.unwrap();
+    let schema = format!("test_{}", Id::new_v4().simple());
+    query(&format!("create schema {schema}"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let search = format!("{schema},public");
+    let opt = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", &search)]);
+    let p = PgPool::connect_with(opt).await.unwrap();
+    sqlx::raw_sql(include_str!("../../schema.sql"))
+        .execute(&p)
+        .await
+        .unwrap();
+    let who = Id::new_v4();
+    let c = Id::new_v4();
+    let actor = Id::new_v4();
+    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
+        .bind(c)
+        .bind(who)
+        .bind(json!({"participants":[],"audience":"adulto"}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into actors(c,id) values($1,$2)")
+        .bind(c)
+        .bind(actor)
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into sheets values($1,$2,$3)")
+        .bind(c)
+        .bind(actor)
+        .bind(json!({"name":"Lua","skills":["Equilíbrio"],"role":"Guia","gold":99,"level":1,"hp":10,"max":10,"conditions":[],"system":"D20","stats":[10,10,10,10,10,10]}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns").execute(&p).await.unwrap();
+    let book = story::sample(false);
+    query("insert into dossiers(c,mock,version,input,destination,revision,model,state,parts,batch,lease,expires) values($1,false,1,'{}','',gen_random_uuid(),'mestre','ready',$2,gen_random_uuid(),gen_random_uuid(),now())").bind(c).bind(&book).execute(&p).await.unwrap();
+    let mut turns = vec![
+        json!({"place":"Farol","action":"Teo guarda a ametista","target":0,"before":0,"after":0,"speaker":"Lia","text":"Guardo o segredo."}),
+    ];
+    for n in 1..9 {
+        turns.push(json!({"place":"Farol","action":format!("outra frase {n}"),"target":0,"before":0,"after":0,"speaker":"Lia","text":format!("outra resposta {n}")}))
+    }
+    turns[4]["action"] = json!(format!("{} sinalperdido", "bússola ".repeat(120)));
+    turns.push(json!({"place":"Praça","speaker":"Teo","text":"Oi","action":"segredo legado"}));
+    let g = json!({"serial":1,"book":book,"turns":turns,"phase":"ready","at":1,"found":[],"child":false});
+    query("insert into scenes(c,mock,seq,game) values($1,false,1,$2)")
+        .bind(c)
+        .bind(g)
+        .execute(&p)
+        .await
+        .unwrap();
+    let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let chat = logs.clone();
+    let emb = logs.clone();
+    let base=serve(Router::new().route("/embeddings",post(move|Json(body):Json<Value>|async move{
+ let input=body["input"].as_array().unwrap();assert!(input.len()<=9);
+ let rows:Vec<_>=input.iter().enumerate().map(|(i,s)|json!({"index":i,"embedding":if s.to_string().contains("ametista")||s.to_string().contains("pedra"){vec![1.,0.]}else{vec![0.,1.]}})).collect();
+ emb.lock().unwrap().push(body);
+ Json(json!({"data":rows}))
+ })).route("/chat/completions",post(move|Json(body):Json<Value>|async move{
+ let talk=body["model"]=="ator";
+ chat.lock().unwrap().push(body);
+ let answer=json!({"kind":if talk{"talk"}else{"move"},"text":"Olá!"});
+ Json(json!({"choices":[{"message":{"content":answer.to_string()}}]}))
+ }))).await;
+    let mut cfg = provider::fixture(&base);
+    cfg.embedding = "vec".into();
+    cfg.embed_limit = 5;
+    let api = serve(
+        scene::routes()
+            .layer(Extension(Arc::new(cfg)))
+            .with_state(p.clone()),
+    )
+    .await;
+    let path = format!("{api}/api/campaigns/{c}/scene");
+    let client = reqwest::Client::new();
+    let get = || async {
+        client
+            .get(&path)
+            .header("x-session", who.to_string())
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let mut state = get().await;
+    assert_eq!(state["legacy"], true);
+    let enabled = state["vectors"]["available"] == true;
+    if std::env::var_os("EXPECT_VECTOR").is_some() {
+        assert!(enabled)
+    }
+    for (kind, target, text) in [
+        ("presence", Some(1), ""),
+        ("talk", Some(1), "Oi Teo"),
+        ("act", None, "Caminhar"),
+        ("talk", Some(0), "Qual pedra?"),
+        ("talk", Some(0), "ametista"),
+        ("talk", Some(0), "sinalperdido"),
+        ("talk", Some(0), "tempestade desconhecida"),
+        ("talk", Some(0), "fim"),
+    ] {
+        logs.lock().unwrap().clear();
+        let a = json!({"id":Id::new_v4(),"revision":state["revision"],"version":state["version"],"seq":state["seq"],"kind":kind,"target":target,"confirmed":true,"embed":true,"text":text});
+        let r = client
+            .post(&path)
+            .header("x-session", who.to_string())
+            .json(&a)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), S::OK);
+        for _ in 0..100 {
+            state = get().await;
+            if state["phase"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(state["phase"], "ready", "{state}");
+        let calls = logs.lock().unwrap();
+        if kind == "presence" {
+            assert!(calls.is_empty());
+            continue;
+        }
+        if kind == "talk" {
+            assert_eq!(calls.last().unwrap()["model"], "ator");
+            if target == Some(1) {
+                assert!(!format!("{calls:?}").contains("ametista"));
+                assert!(!format!("{calls:?}").contains("segredo legado"))
+            } else if text == "sinalperdido" {
+                assert!(
+                    calls
+                        .last()
+                        .unwrap()
+                        .to_string()
+                        .matches("sinalperdido")
+                        .count()
+                        > 1
+                        && calls.last().unwrap().to_string().contains("bússola")
+                );
+            } else if text == "tempestade desconhecida" || text == "fim" {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(state["vectors"]["last"], "text");
+                assert!(!calls.last().unwrap().to_string().contains("outra resposta"));
+                continue;
+            } else if enabled || text == "ametista" {
+                assert!(
+                    calls
+                        .last()
+                        .unwrap()
+                        .to_string()
+                        .contains("Teo guarda a ametista"),
+                    "{calls:?}"
+                )
+            }
+            if enabled {
+                assert_eq!(state["vectors"]["last"], "hybrid")
+            }
+        }
+    }
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn embedding_failures() {
+    let base=serve(Router::new()
+ .route("/mixed/embeddings",post(||async{Json(json!({"data":[{"index":0,"embedding":[1.,2.]},{"index":1,"embedding":[1.]}]}))}))
+ .route("/zero/embeddings",post(||async{Json(json!({"data":[{"index":0,"embedding":[0.]}]}))}))
+ .route("/missing/embeddings",post(||async{S::NOT_FOUND}))
+ .route("/slow/embeddings",post(||async{tokio::time::sleep(Duration::from_secs(4)).await}))
+ ).await;
+    for (route, count) in [("mixed", 2), ("zero", 1), ("missing", 1), ("slow", 1)] {
+        let mut cfg = provider::fixture(&format!("{base}/{route}"));
+        cfg.embedding = "vector".into();
+        assert!(cfg.embed(&vec!["teste".to_string(); count]).await.is_none())
+    }
+}
+
+#[test]
+fn hears_name_without_granting_presence() {
+    let mut g = json!({"book":story::sample(false),"found":[],"turns":[],"at":0,"present":0,"target":0,"action":"Você conhece Teo?"});
+    let response = json!({"kind":"talk","text":"Quem é Teo?"});
+    assert!(turn::accept(&mut g, response, &Value::Null).is_ok());
+    assert_eq!(g["present"], 0);
+    assert_eq!(g["turns"][0]["target"], 0);
+    assert!(turn::accept(&mut g, json!({"kind":"talk","text":"Oi"}), &Value::Null).is_err());
+}

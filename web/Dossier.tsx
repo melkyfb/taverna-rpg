@@ -1,5 +1,6 @@
+import { Memory } from "./Memory";
 import { Scene } from "./Scene";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { api } from "./api";
 import "./dossier.css";
 type Status = {
@@ -44,6 +45,7 @@ export function Dossier({
   version: number;
   refresh: () => Promise<void>;
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const path = "/" + id + "/dossier";
   const [s, set] = useState<Status>();
   const [review, ask] = useState("");
@@ -173,6 +175,7 @@ export function Dossier({
                     disabled={busy}
                     onClick={() => {
                       show(undefined);
+                      requestAnimationFrame(() => trigger.current?.focus());
                       edit("");
                       warn("");
                     }}
@@ -180,6 +183,7 @@ export function Dossier({
                     Fechar Escudo
                   </button>
                   <h3>Escudo do Mestre · revisão {doc.serial}</h3>
+                  <Memory id={id} batch={doc.batch} />
                   <details>
                     <summary>Premissa e mundo</summary>
                     <pre>
@@ -217,7 +221,9 @@ export function Dossier({
                   </button>
                 </>
               ) : (
-                <button onClick={() => ask("shield")}>Escudo do Mestre</button>
+                <button ref={trigger} onClick={() => ask("shield")}>
+                  Escudo do Mestre
+                </button>
               )}
             </>
           ) : s.error ? (
