@@ -87,3 +87,16 @@ flowchart LR
 - [ ] Publicar uma demonstração jogável com uma aventura curta.
 
 O MVP será desenvolvido localmente. A avaliação de hospedagem na AWS fica para depois da validação da mesa.
+
+## Preparar a aventura
+
+Em uma campanha própria, crie a ficha e abra **Mesa → Preparar aventura**. Confira o destino e confirme o lote. Abrir a mesa ou a biblioteca não chama o modelo. A demonstração da chave permanece independente.
+
+- Com `AI_MODE=mock`, a simulação usa exemplos locais e fica separada da aventura definitiva.
+- Com um provedor configurado, o Mestre usa `GM_MODEL` e até cinco chamadas por lote. A sexta etapa valida e sela o conjunto no PostgreSQL. O histórico público recebe apenas o selo. A primeira cena jogável fica para a próxima entrega.
+- `DOSSIE_MAX_TOKENS=2048` limita a saída de cada chamada. `DOSSIE_DAILY_LIMIT=10` limita as tentativas reais por instalação e dia UTC, incluindo falhas. O painel de diagnóstico tem cota independente. Cada chamada usa `AI_TIMEOUT_SECONDS`, sem repetição automática. Uma retomada pode cobrar outra tentativa da etapa interrompida.
+- A preparação continua ao fechar a página. Após reiniciar o servidor, volte à mesa e confirme a retomada. Mudar o destino ou as entradas narrativas requer descarte confirmado do rascunho. Use uma instância do servidor neste MVP local.
+- O formato adulto usa três marcos, três missões e duas pistas por missão. No infantil, o modelo escolhe entre alternativas de um catálogo pequeno. Premissas muito específicas podem não se encaixar. Recomenda-se revisão por um adulto.
+- **Escudo do Mestre** contém spoilers. Após confirmar, o titular pode consultar o conjunto e editar marcos, missões e pistas em JSON. Os índices começam em zero. Preserve as referências e use 5, 10 ou 15 de ouro. As revisões ficam no banco. Pessoas que compartilham a sessão local têm o mesmo acesso.
+
+Para testar em ambiente descartável com o app em mock, execute `python3 -B tests/dossier.py`. Os testes com provedor HTTP simulado usam apenas loopback e schemas temporários em PostgreSQL via `TEST_DATABASE_URL` e `cargo test --locked -- --include-ignored`.

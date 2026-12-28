@@ -67,3 +67,23 @@ CREATE INDEX IF NOT EXISTS ai_session ON ai_attempts(owner,started DESC);
 CREATE INDEX IF NOT EXISTS ai_quota ON ai_attempts(started)
  WHERE operation='generate' AND mode<>'mock';
 CREATE INDEX IF NOT EXISTS ai_running ON ai_attempts(expires) WHERE status='running';
+
+CREATE TABLE IF NOT EXISTS dossiers(
+ c uuid REFERENCES campaigns, mock boolean, primary key(c,mock),
+ version bigint NOT NULL, input jsonb NOT NULL, destination bytea NOT NULL,
+ revision uuid NOT NULL, model text NOT NULL, state text NOT NULL,
+ parts jsonb NOT NULL DEFAULT '[]', failure text, repair int,
+ batch uuid NOT NULL, lease uuid NOT NULL, expires timestamptz NOT NULL, serial bigint NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS dossier_requests(
+ c uuid REFERENCES campaigns,id uuid,body jsonb NOT NULL,primary key(c,id)
+);
+CREATE TABLE IF NOT EXISTS dossier_usage(
+ token uuid PRIMARY KEY,c uuid REFERENCES campaigns,step int NOT NULL,
+ started timestamptz NOT NULL DEFAULT clock_timestamp(), input bigint, output bigint
+);
+CREATE INDEX IF NOT EXISTS dossier_day ON dossier_usage(started);
+CREATE TABLE IF NOT EXISTS dossier_edits(
+ c uuid,mock boolean,serial bigint,parts jsonb NOT NULL,changed timestamptz DEFAULT now(),
+ PRIMARY KEY(c,mock,serial),FOREIGN KEY(c,mock) REFERENCES dossiers
+);

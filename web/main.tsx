@@ -1,3 +1,4 @@
+import { Dossier } from "./Dossier";
 import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
@@ -234,7 +235,7 @@ function Table({
           {room.config.premise && <p>{room.config.premise}</p>}
           <div className="line">
             <strong>{room.sheet ? "Ficha pronta" : "Sem ficha"}</strong>
-            <span>Aventura ainda não preparada</span>
+            {!room.sheet && <span>Aventura ainda não preparada</span>}
           </div>
           {pending ? (
             <button onClick={() => open("Dados")}>Retomar teste</button>
@@ -245,6 +246,14 @@ function Table({
             >
               {room.sheet ? "Abrir dados" : "Criar ficha"}
             </button>
+          )}
+          {room.sheet && !pending && (
+            <Dossier
+              key={room.id + room.version}
+              id={room.id}
+              version={room.version}
+              refresh={() => refresh("/" + room.id)}
+            />
           )}
         </section>
       ) : (

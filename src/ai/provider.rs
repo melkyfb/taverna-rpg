@@ -13,6 +13,8 @@ pub struct Config {
     pub models: [String; 3],
     pub inherited: [bool; 3],
     pub limit: i32,
+    pub budget: i32,
+    pub cap: u64,
     pub timeout: u64,
     pub retries: u32,
     pub error: Option<&'static str>,
@@ -43,6 +45,8 @@ impl Config {
             models: Default::default(),
             inherited: [false; 3],
             limit: 0,
+            budget: 10,
+            cap: 2048,
             timeout: 120,
             retries: 0,
             error: None,
@@ -72,6 +76,8 @@ impl Config {
                 .filter(|n| (min..=max).contains(n))
                 .ok_or(field)
         };
+        self.budget = number("DOSSIE_DAILY_LIMIT", 10, 0, 1000000)? as i32;
+        self.cap = number("DOSSIE_MAX_TOKENS", 2048, 1, 16384)?;
         self.limit = number("AI_DAILY_TEST_LIMIT", 10, 0, i32::MAX as u64)? as i32;
         self.retries = number("AI_MAX_RETRIES", 0, 0, 3)? as u32;
         self.timeout = number("AI_TIMEOUT_SECONDS", 120, 1, 300)?;
@@ -172,7 +178,7 @@ impl Config {
             0
         };
         for attempt in 0..=attempts {
-            let result = self.adapter.invoke(op, model).await;
+            let result = self.adapter.invoke(op, model, PROMPT, 64).await;
             if attempt == attempts
                 || !matches!(result, Err("unavailable" | "timeout" | "rate_limited"))
             {
@@ -194,7 +200,7 @@ fn tokens(v: &Value) -> Option<i64> {
     v.as_i64().filter(|n| *n >= 0)
 }
 impl Adapter {
-    async fn invoke(&self, op: Operation, model: &str) -> Outcome {
+    async fn invoke(&self, op: Operation, model: &str, prompt: &str, cap: u64) -> Outcome {
         let (client, base, key) = match self {
             Self::Disabled => return Err("invalid"),
             Self::Mock => {
@@ -211,7 +217,7 @@ impl Adapter {
             client.get(format!("{base}/models"))
         } else {
             client.post(format!("{base}/chat/completions")).json(&json!({
- "model":model,"stream":false,"max_tokens":64,"messages":[{"role":"user","content":PROMPT}]
+ "model":model,"stream":false,"max_tokens":cap,"messages":[{"role":"user","content":prompt}]
  }))
         };
         if !key.is_empty() {
@@ -249,12 +255,34 @@ impl Adapter {
             .filter(|s| !s.is_empty() && (key.is_empty() || !s.contains(key)) && !s.contains(base));
         // A provider may count reasoning tokens without producing visible text.
         Ok(Answer {
-            text: text.map(|s| s.chars().take(512).collect()),
+            text: text.map(|s| {
+                if prompt == PROMPT {
+                    s.chars().take(512).collect()
+                } else {
+                    s.to_owned()
+                }
+            }),
             input: tokens(&data["usage"]["prompt_tokens"]),
             output: tokens(&data["usage"]["completion_tokens"]),
         })
     }
 }
+impl Config {
+    pub fn destination(&self) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        let base = match &self.adapter {
+            Adapter::Http { base, .. } => base.as_str(),
+            _ => "",
+        };
+        Sha256::digest(json!([self.mode, self.models[0], base]).to_string()).to_vec()
+    }
+    pub async fn generate(&self, prompt: &str) -> Outcome {
+        self.adapter
+            .invoke(Operation::Generate, &self.models[0], prompt, self.cap)
+            .await
+    }
+}
+
 #[cfg(test)]
 pub(super) fn fixture(base: &str) -> Config {
     let mut cfg = Config::read(|k| {

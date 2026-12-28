@@ -76,7 +76,7 @@ export type Room = {
   version: number;
   held: boolean;
   sheet: Sheet | null;
-  history: ({ sheet: Sheet } | Roll)[];
+  history: ({ sheet: Sheet } | { sealed: true } | Roll)[];
 };
 type Command = (data: object) => void;
 function empty(system = "D20"): Sheet {
@@ -389,7 +389,9 @@ export function History({ room }: { room: Room }) {
         <p>Aqui aparecerão as fichas e rolagens desta mesa.</p>
       )}
       {[...room.history].reverse().map((h, i) =>
-        "sheet" in h ? (
+        "sealed" in h ? (
+          <p key={i}>Aventura preparada pelo Mestre</p>
+        ) : "sheet" in h ? (
           <article key={i}>
             <b>
               {h.sheet.name} ·{" "}
