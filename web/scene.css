@@ -1,0 +1,74 @@
+.scene {
+  margin: 20px auto;
+  padding: 18px 0;
+  border-block: 1px solid #b58b5455;
+  overflow-wrap: anywhere;
+}
+.scene fieldset {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.scene summary {
+  cursor: pointer;
+  color: #ebc785;
+  padding: 10px;
+}
+.sceneTurn {
+  text-align: left;
+  padding: 18px 12px;
+}
+.sceneTurn h3 {
+  margin: 6px 0;
+  color: #f1d8a9;
+  font-size: 24px;
+}
+.sceneTurn p,
+.scene p {
+  max-width: none;
+  margin: 10px 0 16px;
+  white-space: pre-wrap;
+}
+.sceneTurn .player {
+  border-left: 2px solid #b58b54;
+  background: #15201d99;
+  padding: 12px;
+}
+.sceneTurn .clue {
+  color: #f4d594;
+  font-style: italic;
+}
+.scene .choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 8px;
+}
+.scene .choices button {
+  margin: 0;
+  max-width: none;
+}
+.scene .choices [aria-pressed="true"] {
+  background: #f1d8a9;
+  color: #18211c;
+}
+.scene form {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 14px;
+}
+.scene textarea {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  font: 16px/1.4 system-ui;
+}
+.scene form button {
+  margin: 0;
+  padding: 10px 18px;
+}
+.scene .meter {
+  font: 13px system-ui;
+}

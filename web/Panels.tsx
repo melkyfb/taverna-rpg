@@ -1,3 +1,4 @@
+import { SceneTurn } from "./Scene";
 import { useEffect, useState } from "react";
 
 const classic = [
@@ -41,7 +42,7 @@ type Options = {
   conditions: number[];
   bonuses: number[];
 };
-type Plan = {
+export type Plan = {
   system: string;
   attribute: string;
   modifier: number;
@@ -76,7 +77,12 @@ export type Room = {
   version: number;
   held: boolean;
   sheet: Sheet | null;
-  history: ({ sheet: Sheet } | { sealed: true } | Roll)[];
+  history: (
+    | { sheet: Sheet }
+    | { sealed: true }
+    | { scene: import("./Scene").Turn }
+    | Roll
+  )[];
 };
 type Command = (data: object) => void;
 function empty(system = "D20"): Sheet {
@@ -312,7 +318,7 @@ export function Character({ room, send }: { room: Room; send: Command }) {
     </form>
   );
 }
-function Formula({ plan: p }: { plan: Plan }) {
+export function Formula({ plan: p }: { plan: Plan }) {
   const need = Math.max(2, Math.min(20, (p.input.dc || 0) - p.modifier));
   return (
     <div className="formula">
@@ -389,7 +395,9 @@ export function History({ room }: { room: Room }) {
         <p>Aqui aparecerão as fichas e rolagens desta mesa.</p>
       )}
       {[...room.history].reverse().map((h, i) =>
-        "sealed" in h ? (
+        "scene" in h ? (
+          <SceneTurn key={i} turn={h.scene} />
+        ) : "sealed" in h ? (
           <p key={i}>Aventura preparada pelo Mestre</p>
         ) : "sheet" in h ? (
           <article key={i}>

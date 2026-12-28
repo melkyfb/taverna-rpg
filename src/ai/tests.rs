@@ -357,3 +357,142 @@ async fn adventure_recovery() {
         .await
         .unwrap();
 }
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn scene_recovery() {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap();
+    let db = PgPool::connect(&url).await.unwrap();
+    let schema = format!("test_{}", Id::new_v4().simple());
+    query(&format!("create schema {schema}"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let opt = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", &schema)]);
+    let p = PgPool::connect_with(opt).await.unwrap();
+    sqlx::raw_sql(include_str!("../../schema.sql"))
+        .execute(&p)
+        .await
+        .unwrap();
+    let who = Id::new_v4();
+    let c = Id::new_v4();
+    let actor = Id::new_v4();
+    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
+        .bind(c)
+        .bind(who)
+        .bind(json!({"participants":[],"audience":"adulto"}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into actors(c,id) values($1,$2)")
+        .bind(c)
+        .bind(actor)
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into sheets values($1,$2,$3)")
+        .bind(c)
+        .bind(actor)
+        .bind(json!({"name":"Lua","skills":["Equilíbrio"],"role":"Guia","gold":99,"level":1,"hp":10,"max":10,"conditions":[],"system":"D20","stats":[10,10,10,10,10,10]}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns").execute(&p).await.unwrap();
+    let mut book = story::sample(false);
+    book[1][0]["goal"] = json!("sentinelaSecreta");
+    query("insert into dossiers(c,mock,version,input,destination,revision,model,state,parts,batch,lease,expires) values($1,false,1,'{}','',gen_random_uuid(),'mestre','ready',$2,gen_random_uuid(),gen_random_uuid(),now())").bind(c).bind(book).execute(&p).await.unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let base=serve(Router::new().route("/chat/completions",post(move|Json(body):Json<Value>|{
+ let i=count.fetch_add(1,Ordering::SeqCst);
+ async move{
+ assert_eq!(body["max_tokens"],1024);
+ assert!(!body.to_string().contains("sentinelaSecreta"));
+ let content=match i{
+ 0=>json!({"kind":"look","text":"Uma luz no cais. O que você faz?"}).to_string(),
+ 1=>json!({"kind":"move","text":"A ponte oscila.","risk":true,"attr":1,"skill":0,"dc":10,"reason":"A ponte está solta."}).to_string(),
+ 2=>"malformed".into(),
+ 3=>json!({"kind":"look","text":"O vento sopra."}).to_string(),
+ 4=>json!({"kind":"move","text":"Você foi embora."}).to_string(),
+ 5=>json!({"kind":"look","text":"sentinelaSecreta"}).to_string(),
+ _=>panic!("unexpected call")
+ };
+ Json(json!({"choices":[{"message":{"content":content}}],"usage":{"prompt_tokens":2,"completion_tokens":3}}))
+ }
+ }))).await;
+    let mut cfg = provider::fixture(&base);
+    cfg.scene_budget = 6;
+    let api = serve(
+        scene::routes()
+            .layer(Extension(Arc::new(cfg)))
+            .with_state(p.clone()),
+    )
+    .await;
+    let path = format!("{api}/api/campaigns/{c}/scene");
+    let client = reqwest::Client::new();
+    let get = || async {
+        client
+            .get(&path)
+            .header("x-session", who.to_string())
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let mut state = get().await;
+    let mut faces = Value::Null;
+    for (kind, text, phase) in [
+        ("open", "", "ready"),
+        ("act", "Atravessar correndo", "test"),
+        ("roll", "", "hidden"),
+        ("reveal", "", "paused"),
+        ("resume", "", "ready"),
+        ("act", "Observar o céu", "paused"),
+        ("resume", "", "paused"),
+        ("resume", "", "paused"),
+    ] {
+        let a = json!({"id":Id::new_v4(),"revision":state["revision"],"version":state["version"],"seq":state["seq"],"kind":kind,"confirmed":true,"text":text});
+        let res = client
+            .post(&path)
+            .header("x-session", who.to_string())
+            .json(&a)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), S::OK);
+        for _ in 0..100 {
+            state = get().await;
+            if state["phase"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(state["phase"], phase, "{kind} {state}");
+        assert!(!state.to_string().contains("sentinelaSecreta"));
+        if phase == "hidden" {
+            assert!(state["roll"].is_null());
+        }
+        if kind == "reveal" {
+            faces = state["roll"]["faces"].clone();
+            assert_eq!(faces.as_array().unwrap().len(), 2);
+        }
+        if kind == "resume" {
+            assert_eq!(state["turns"][1]["roll"]["faces"], faces)
+        }
+    }
+    assert_eq!(state["failure"], "quota");
+    assert_eq!(hits.load(Ordering::SeqCst), 6);
+    let mut h = HeaderMap::new();
+    h.insert("x-session", who.to_string().parse().unwrap());
+    let history = replay(State(p.clone()), h, Path(c)).await.unwrap().0;
+    assert_eq!(history["history"][1]["scene"], state["turns"][1]);
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}

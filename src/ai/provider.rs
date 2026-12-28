@@ -15,6 +15,8 @@ pub struct Config {
     pub limit: i32,
     pub budget: i32,
     pub cap: u64,
+    pub scene_cap: u64,
+    pub scene_budget: i64,
     pub timeout: u64,
     pub retries: u32,
     pub error: Option<&'static str>,
@@ -47,6 +49,8 @@ impl Config {
             limit: 0,
             budget: 10,
             cap: 2048,
+            scene_cap: 1024,
+            scene_budget: 50,
             timeout: 120,
             retries: 0,
             error: None,
@@ -78,6 +82,8 @@ impl Config {
         };
         self.budget = number("DOSSIE_DAILY_LIMIT", 10, 0, 1000000)? as i32;
         self.cap = number("DOSSIE_MAX_TOKENS", 2048, 1, 16384)?;
+        self.scene_cap = number("MESA_MAX_TOKENS", 1024, 1, 16384)?;
+        self.scene_budget = number("MESA_DAILY_LIMIT", 50, 0, 1000000)? as i64;
         self.limit = number("AI_DAILY_TEST_LIMIT", 10, 0, i32::MAX as u64)? as i32;
         self.retries = number("AI_MAX_RETRIES", 0, 0, 3)? as u32;
         self.timeout = number("AI_TIMEOUT_SECONDS", 120, 1, 300)?;
@@ -275,6 +281,11 @@ impl Config {
             _ => "",
         };
         Sha256::digest(json!([self.mode, self.models[0], base]).to_string()).to_vec()
+    }
+    pub async fn narrate(&self, prompt: &str) -> Outcome {
+        self.adapter
+            .invoke(Operation::Generate, &self.models[0], prompt, self.scene_cap)
+            .await
     }
     pub async fn generate(&self, prompt: &str) -> Outcome {
         self.adapter

@@ -71,7 +71,7 @@ pub async fn pending(State(p): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -
     )))
 }
 pub async fn blocked(t: &mut Tx<'_>, c: Id) -> Result<bool, S> {
-    query_scalar("select exists(select 1 from rolls where c=$1 and revealed_at is null) or exists(select 1 from dossiers where c=$1 and state='running' and expires>clock_timestamp())")
+    query_scalar("select exists(select 1 from rolls where c=$1 and revealed_at is null) or exists(select 1 from dossiers where c=$1 and state='running' and expires>clock_timestamp()) or exists(select 1 from scenes where c=$1 and game->>'phase' not in ('ready','idle') and not mock)")
         .bind(c)
         .fetch_one(&mut **t)
         .await
@@ -111,6 +111,11 @@ pub async fn apply(
     obj.remove("id");
     obj.remove("version");
     let action: Action = serde_json::from_value(data).map_err(|_| INVALID)?;
+    let mock = matches!(
+        std::env::var("AI_MODE").unwrap_or_default().as_str(),
+        "" | "mock"
+    );
+    if mock && query_scalar::<_,bool>("select exists(select 1 from scenes where c=$1 and mock and game->>'phase' not in ('ready','idle'))").bind(c).fetch_one(&mut *t).await.map_err(db)?{return Err(S::CONFLICT)}
     if !matches!(action, Action::Reveal { .. }) && blocked(&mut t, c).await? {
         return Err(S::CONFLICT);
     }
