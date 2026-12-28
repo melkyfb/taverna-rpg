@@ -150,6 +150,12 @@ Na geração incremental adulta, a Taverna confere cada campo de um objeto JSON 
 - Cada correção e cada nova tentativa após recusa do esquema conta como chamada, sujeita ao limite diário e à cobrança do provedor. Com avanço automático desativado ou tentativas esgotadas, use **Retomar**.
 - O pedido recomenda até 160 caracteres. O servidor aceita até 240 por texto. O log identifica etapa, caminho do campo e motivo da rejeição sem registrar o conteúdo. Exemplo de diagnóstico com um campo ausente é `dossie etapa=2 campo=/0/when motivo=ausente`.
 
+### Quando a IA devolve campos incompatíveis
+
+O Caderno mostra o motivo de cada rejeição sem revelar o texto gerado. Se nenhuma resposta de um grupo de campos for aproveitável, o servidor divide o grupo quando possível e tenta novamente dentro da cota. Se o lote pausar, escolha **Retomar** para manter a premissa e os demais campos já validados. Rascunhos anteriores a esta versão passam a exibir motivos detalhados a partir da próxima resposta inválida.
+
+Um marco pode vir com as chaves literais `/1/goal` e `/1/when`, ou com os mesmos valores aninhados no índice correspondente. Nomes simples como `goal` e `when` só são aceitos quando todos os campos pedidos pertencem ao mesmo registro. Um índice divergente não substitui o registro pedido.
+
 ## Preparação em segundo plano
 
 O Caderno continua trabalhando mesmo com o navegador fechado. Para o FreeLLMAPI, configure o arquivo local e recrie o serviço `app`.

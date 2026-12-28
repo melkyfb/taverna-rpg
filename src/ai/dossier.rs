@@ -21,6 +21,7 @@ async fn inspect(t: &mut Tx<'_>, c: Id, v: i64, cfg: &Config) -> Result<(Value, 
     let row:Option<Value>=query_scalar("select jsonb_build_object('state',state,'done',jsonb_array_length(parts),
  'elapsed',greatest(0,floor(extract(epoch from clock_timestamp()-batch_started))),
  'inactive',floor(extract(epoch from clock_timestamp()-last_activity)),
+ 'issues',fragments->'issues',
  'piece',coalesce((fragments->>'done')::int,0),'left',jsonb_array_length(fragments->'queue'),
  'retry',retry_count,'wait',greatest(0,ceil(extract(epoch from retry_at-clock_timestamp()))),'failure',failure,'repair',repair,'batch',batch,'changed',input<>$3 or destination<>$4,'mock',mock) from dossiers where c=$1 and (mock=$2 or state='ready') order by mock limit 1 for update").bind(c).bind(mock).bind(&input).bind(cfg.destination()).fetch_optional(&mut **t).await.map_err(private)?;
     let mut s = row.unwrap_or(json!({"state":"idle","done":0}));
@@ -378,9 +379,10 @@ async fn work(
                 eprintln!("dossie etapa={} falha={reason}", i + 1);
                 let split = matches!(
                     reason,
-                    "truncated" | "idle_timeout" | "timeout" | "upstream_timeout"
+                    "truncated" | "idle_timeout" | "timeout" | "upstream_timeout" | "invalid"
                 ) && draft.as_mut().is_some_and(|d| d.split());
                 let failure = match (split, reason) {
+                    (true, "invalid") => "split_invalid",
                     (true, "timeout") => "split_timeout",
                     (true, "idle_timeout") => "split_idle",
                     (true, "upstream_timeout") => "split_upstream",

@@ -13,6 +13,7 @@ type Status = {
   batch?: string;
   action: string;
   done: number;
+  issues?: Record<string, string> | null;
   piece: number;
   pieces: number;
   calls: number;
@@ -41,6 +42,28 @@ type Secret = {
   parts: unknown[];
   child: boolean;
 };
+const problems: Record<string, string> = {
+  ausente: "campo ausente ou com nome diferente",
+  objeto_esperado: "a IA devolveu outro formato em vez do objeto solicitado",
+  texto_longo: "texto com mais de 240 caracteres",
+  vazio: "texto vazio",
+  controle: "texto com caracteres de controle",
+  tipo_invalido: "tipo de valor incorreto",
+  ouro_invalido: "quantidade de ouro fora dos valores permitidos",
+  duplicado: "valor repetido em outra parte",
+};
+const fieldNames: Record<string, string> = {
+  goal: "Objetivo",
+  when: "Condição",
+  task: "Tarefa",
+  hint: "Pista",
+  gold: "Ouro",
+  name: "Nome",
+  conflict: "Conflito",
+  motive: "Motivação",
+  force: "Ameaça",
+  without_help: "Consequência",
+};
 const reasons: Record<string, string> = {
   stopped: "Geração pausada. As partes validadas foram salvas.",
   manual: "Parte salva. Retome para gerar a próxima.",
@@ -67,7 +90,9 @@ const reasons: Record<string, string> = {
   partial: "Campos válidos salvos. Faltam apenas as correções desta parte.",
   schema_refused:
     "O provedor recusou o formato estruturado. A próxima tentativa usará JSON comum.",
-  invalid: "Conteúdo incompatível com a aventura.",
+  split_invalid:
+    "A resposta não passou na validação. O pedido foi dividido em partes menores.",
+  invalid: "A resposta da IA não passou na validação.",
   malformed: "Resposta incompleta ou fora do formato.",
   auth: "Verifique a credencial do provedor.",
   rate_limited: "O provedor limitou as chamadas.",
@@ -283,6 +308,29 @@ export function Dossier({
                         ? reasons[s.failure] || "Falha no provedor."
                         : "Preparando a aventura…"}
                   </p>
+                  {s.issues &&
+                    ["partial", "invalid", "split_invalid"].includes(
+                      s.failure ?? "",
+                    ) && (
+                      <ul>
+                        {Object.entries(s.issues).map(([path, reason]) => (
+                          <li key={path}>
+                            {fieldNames[path.split("/").pop() ?? ""] ??
+                              "Campo solicitado"}{" "}
+                            · {problems[reason] ?? "valor inválido"}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  {s.action === "resume" &&
+                    ["partial", "invalid", "split_invalid"].includes(
+                      s.failure ?? "",
+                    ) && (
+                      <p>
+                        Retomar mantém o que já foi validado e pede os campos
+                        pendentes.
+                      </p>
+                    )}
                   {s.failure === "timeout" && s.action === "resume" && (
                     <p>
                       Ao retomar, a Taverna aguardará até {s.timeout} s{" "}
