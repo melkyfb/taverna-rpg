@@ -154,6 +154,38 @@ mod growth_tests {
         json!({"book":story::sample(false),"at":0,"action":"Procuro uma padaria para trabalhar","turns":[{"place":"Farol"}],"found":[],"present":0})
     }
     #[test]
+    fn discovery_requires_a_route_before_narration() {
+        let mut g = game();
+        g["phase"] = json!("ready");
+        progress::init(&mut g, &json!(1));
+        g["action"] = json!("Procuro uma padaria para trabalhar. Gostaria de conhecer a dona.");
+        let before = g.clone();
+        let reply = json!({"kind":"look","text":"A porta da Padaria da Vila está entreaberta.","risk":false,"attr":0,"dc":10,"skill":null,"mode":0,"reason":""});
+        assert!(turn::accept(&mut g, reply.clone(), &Value::Null).is_err());
+        assert_eq!(g, before);
+        let prompt = turn::prompt(&g, &Value::Null, &Value::Null, &Value::Null);
+        assert!(prompt.contains(r#""expansion":{"place""#));
+        let mut valid = reply;
+        valid["expansion"] = json!({"place":"Padaria da Vila","people":[{"name":"Ana","profile":"Padeira da vila","motive":"Manter a loja aberta"}]});
+        turn::accept(&mut g, valid, &Value::Null).unwrap();
+        assert_eq!(
+            progress::command(&mut g, "travel", Some(2), ""),
+            Ok(Some(false))
+        );
+        assert_eq!(memory::present(&g).unwrap()["name"], "Ana");
+        assert_eq!(
+            progress::command(&mut g, "travel", Some(0), ""),
+            Ok(Some(false))
+        );
+        g["action"] = json!("Procuro uma pista sobre a padaria");
+        turn::accept(
+            &mut g,
+            json!({"kind":"search","text":"Você examina o chão."}),
+            &Value::Null,
+        )
+        .unwrap();
+    }
+    #[test]
     fn discover_once_and_keep_private() {
         let mut g = game();
         let proposal = turn::mock(&g);
