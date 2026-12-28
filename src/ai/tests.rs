@@ -936,8 +936,9 @@ async fn incremental_recovery() {
  if i==4{assert!(v.get("/0/goal").is_some())}
  let shape=&body["response_format"]["json_schema"]["schema"];
  assert_eq!(shape["properties"].as_object().unwrap().len(),v.as_object().unwrap().len());
- if i==5{assert_eq!(v.as_object().unwrap().len(),1);assert!(v.get("/0/when").is_some());}
- let template=if i==4{json!({"/0/goal":v["/0/goal"],"/0/when":false}).to_string()}else{template.to_owned()};
+ if i==5{assert_eq!(v.as_object().unwrap().len(),1);assert!(v.get("/0/when").is_some());assert!(prompt.contains("tipo_invalido"))}
+ if i==7||i==8{assert_eq!(v.as_object().unwrap().len(),1);}
+ let template=if i==4{json!({"/0/goal":v["/0/goal"],"/0/when":false}).to_string()}else if i==6{json!({"unexpected":"segredo_simulado"}).to_string()}else{template.to_owned()};
  assert_eq!(body["stream"],true);
  let reason=if i==1{"length"}else{"stop"};
  if i!=2 {
@@ -1025,6 +1026,7 @@ async fn incremental_recovery() {
             );
         }
         let mut state = Value::Null;
+        let mut saw_split = false;
         for _ in 0..500 {
             state = client
                 .get(&path)
@@ -1036,6 +1038,14 @@ async fn incremental_recovery() {
                 .await
                 .unwrap();
             assert!(!state.to_string().contains("Farol"));
+            if state["failure"] == "split_invalid" {
+                assert_eq!(
+                    state["issues"],
+                    json!({"/1/goal":"ausente","/1/when":"ausente"})
+                );
+                assert!(!state.to_string().contains("segredo_simulado"));
+                saw_split = true;
+            }
             if phase == 1 && state["state"] == "running" && state["retry"] == 1 {
                 let stop = json!({"id":Id::new_v4(),"version":1,"revision":revision,"confirmed":true,"batch":batch,"action":"stop"});
                 state = client
@@ -1069,7 +1079,8 @@ async fn incremental_recovery() {
             assert_eq!(state["pieces"], 2);
         } else {
             assert_eq!(state["state"], "ready", "{state}");
-            assert_eq!(calls.load(Ordering::SeqCst), 20);
+            assert!(saw_split);
+            assert_eq!(calls.load(Ordering::SeqCst), 22);
             let parts: Value = query_scalar("select parts from dossiers where c=$1")
                 .bind(c)
                 .fetch_one(&p)
@@ -1158,7 +1169,8 @@ async fn schema_refusal_uses_next_authorized_attempt() {
                     if n == 0 {
                         return (S::BAD_REQUEST, "invalid model").into_response();
                     }
-                    return (S::UNPROCESSABLE_ENTITY, "unsupported response_format").into_response();
+                    return (S::UNPROCESSABLE_ENTITY, "unsupported response_format")
+                        .into_response();
                 }
                 assert!(body.get("response_format").is_none());
                 Json(json!({"choices":[{"message":{"content":"{}"}}]})).into_response()
