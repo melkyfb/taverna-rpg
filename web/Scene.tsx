@@ -390,20 +390,14 @@ export function Scene({
             </div>
             <div className="choices">
               {turn.options
-                .filter(
-                  (o) => !talk && (o !== "Conversar" || people.length === 1),
-                )
+                .filter((o) => !talk && o !== "Conversar")
                 .map((o) => (
                   <button
                     key={o}
                     className="reset"
                     aria-pressed={choice === o}
                     onClick={() => {
-                      address(
-                        o === "Conversar"
-                          ? { target: people[0].id, seq: s.seq, campaign: id }
-                          : undefined,
-                      );
+                      address(undefined);
                       question(false);
                       write(o);
                       pick(o);
@@ -422,7 +416,7 @@ export function Scene({
                   !talk &&
                   people.length > 0 &&
                   !check &&
-                  /^(eu )?(digo|falo|pergunto|conversar|perguntar|falar|conto|contar|["“])/i.test(
+                  /\bpergunto\b|^o que voc[eê](?:\s|[?!]|$)|^(eu )?(digo|falo|pergunto|conversar|perguntar|falar|conto|contar|["“])/i.test(
                     text.trim(),
                   )
                 ) {

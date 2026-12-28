@@ -154,6 +154,23 @@ mod growth_tests {
         json!({"book":story::sample(false),"at":0,"action":"Procuro uma padaria para trabalhar","turns":[{"place":"Farol"}],"found":[],"present":0})
     }
     #[test]
+    fn suggested_actions_survive_repeated_look() {
+        let mut g = game();
+        let repeated = json!({"kind":"look","text":"A porta se abre novamente."});
+        g["action"] = json!("Investigar os arredores");
+        turn::accept(&mut g, repeated.clone(), &Value::Null).unwrap();
+        assert_eq!(g["phase"], "confirm");
+        assert_eq!(g["found"], json!([]));
+        turn::clear(&mut g);
+        g["action"] = json!("Caminhar até o próximo local");
+        turn::accept(&mut g, repeated.clone(), &Value::Null).unwrap();
+        assert_eq!(g["at"], 1);
+        assert!(!g["turns"].to_string().contains("novamente"));
+        g["action"] = json!("Caminhar até o próximo local se for seguro");
+        turn::accept(&mut g, repeated, &Value::Null).unwrap();
+        assert_eq!(g["at"], 1);
+    }
+    #[test]
     fn discovery_requires_a_route_before_narration() {
         let mut g = game();
         g["phase"] = json!("ready");
