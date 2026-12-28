@@ -1,6 +1,8 @@
 mod dossier;
 mod provider;
+mod scene;
 mod story;
+mod turn;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -26,6 +28,7 @@ pub fn routes() -> Router<PgPool> {
     let cfg = Config::read(|k| std::env::var(k).unwrap_or_default());
     Router::new()
         .merge(dossier::routes())
+        .merge(scene::routes())
         .route("/api/ai", get(panel))
         .route("/api/ai/tests", post(run))
         .route("/api/ai/tests/{id}", get(lookup))

@@ -37,6 +37,7 @@ assert t.call(q,edit)["serial"]==2
 t.call(q,edit,409)
 assert m.state()==t.call(m.p+"/replay")
 assert "Farol" not in str([m.state(),s,t.call("/campaigns"),t.call("/ai")])
+previous=t.owner
 t.owner=str(uuid4())
 t.call(p,status=404)
 t.call(q,b,404)

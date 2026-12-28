@@ -1,3 +1,4 @@
+import { Scene } from "./Scene";
 import { useState, useEffect } from "react";
 import { api } from "./api";
 import "./dossier.css";
@@ -157,6 +158,14 @@ export function Dossier({
                   Prévia de teste. A aventura definitiva continua disponível ao
                   configurar um modelo real.
                 </p>
+              )}
+              {!doc && !review && (
+                <Scene
+                  id={id}
+                  version={version}
+                  refresh={refresh}
+                  unavailable={!!s.error || (s.state === "ready" && mock)}
+                />
               )}
               {doc ? (
                 <div className="shield">

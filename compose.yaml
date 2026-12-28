@@ -21,6 +21,8 @@ services:
       AI_DAILY_TEST_LIMIT: ${AI_DAILY_TEST_LIMIT:-10}
       DOSSIE_MAX_TOKENS: ${DOSSIE_MAX_TOKENS:-2048}
       DOSSIE_DAILY_LIMIT: ${DOSSIE_DAILY_LIMIT:-10}
+      MESA_MAX_TOKENS: ${MESA_MAX_TOKENS:-1024}
+      MESA_DAILY_LIMIT: ${MESA_DAILY_LIMIT:-50}
     networks: [default, inference]
     depends_on:
       db:

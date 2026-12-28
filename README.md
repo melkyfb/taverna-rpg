@@ -10,11 +10,11 @@ Essa é a pergunta central da Taverna. O projeto explora como dar continuidade a
 
 Em **Nova campanha**, escolha o sistema, o público e a dificuldade. Defina o gênero e o tom, acrescente uma premissa e revise tudo antes de confirmar. Em **Detalhes**, você pode adicionar participantes. O primeiro jogador local é o protagonista e tem a única ficha jogável desta versão. Abra **Dados** para testar os atributos.
 
-As campanhas começam sem cena, itens ou história. A geração do dossiê do Mestre e a narração livre virão em etapas futuras. As campanhas ainda não chamam modelos. Na biblioteca, o [painel de inteligência artificial](docs/ia.md) permite testar o simulador, Ollama ou um provedor remoto compatível. A biblioteca é vinculada ao perfil do navegador e ao endereço usado para acessar a mesa. Mantenha o mesmo endereço, inclusive o nome do host e a porta, para recuperar a sessão.
+As campanhas começam sem cena, itens ou história. Depois de salvar a ficha, prepare a aventura e confirme a abertura da primeira cena. Na biblioteca, o [painel de inteligência artificial](docs/ia.md) permite testar o simulador, Ollama ou um provedor remoto compatível. A biblioteca é vinculada ao perfil do navegador e ao endereço usado para acessar a mesa. Mantenha o mesmo endereço, inclusive o nome do host e a porta, para recuperar a sessão.
 
 ## Demonstração · A Chave da Taverna
 
-Selecione **Nova demonstração** ou continue uma demonstração anterior. Pegue a chave e recarregue a página para conferir o inventário. A narrativa desta cena é fixa. O Mestre de IA e os demais componentes do diagrama são etapas futuras.
+Selecione **Nova demonstração** ou continue uma demonstração anterior. Pegue a chave e recarregue a página para conferir o inventário. A narrativa desta cena é fixa.
 
 ### Experimente a ficha e os dados
 
@@ -83,7 +83,8 @@ flowchart LR
 - [x] Retomar a mesa após uma interrupção sem repetir efeitos.
 - [x] Criar e retomar campanhas locais em uma biblioteca separada da demonstração.
 - [x] Testar modelos configuráveis e acompanhar consumo na biblioteca.
-- [ ] Integrar o Mestre à campanha e validar a memória de cada personagem.
+- [x] Integrar o Mestre à campanha com exploração, diálogos e testes.
+- [ ] Validar a memória individual de cada personagem.
 - [ ] Publicar uma demonstração jogável com uma aventura curta.
 
 O MVP será desenvolvido localmente. A avaliação de hospedagem na AWS fica para depois da validação da mesa.
@@ -93,10 +94,25 @@ O MVP será desenvolvido localmente. A avaliação de hospedagem na AWS fica par
 Em uma campanha própria, crie a ficha e abra **Mesa → Preparar aventura**. Confira o destino e confirme o lote. Abrir a mesa ou a biblioteca não chama o modelo. A demonstração da chave permanece independente.
 
 - Com `AI_MODE=mock`, a simulação usa exemplos locais e fica separada da aventura definitiva.
-- Com um provedor configurado, o Mestre usa `GM_MODEL` e até cinco chamadas por lote. A sexta etapa valida e sela o conjunto no PostgreSQL. O histórico público recebe apenas o selo. A primeira cena jogável fica para a próxima entrega.
+- Com um provedor configurado, o Mestre usa `GM_MODEL` e até cinco chamadas por lote. A sexta etapa valida e sela o conjunto no PostgreSQL. O histórico público recebe apenas o selo.
 - `DOSSIE_MAX_TOKENS=2048` limita a saída de cada chamada. `DOSSIE_DAILY_LIMIT=10` limita as tentativas reais por instalação e dia UTC, incluindo falhas. O painel de diagnóstico tem cota independente. Cada chamada usa `AI_TIMEOUT_SECONDS`, sem repetição automática. Uma retomada pode cobrar outra tentativa da etapa interrompida.
 - A preparação continua ao fechar a página. Após reiniciar o servidor, volte à mesa e confirme a retomada. Mudar o destino ou as entradas narrativas requer descarte confirmado do rascunho. Use uma instância do servidor neste MVP local.
 - O formato adulto usa três marcos, três missões e duas pistas por missão. No infantil, o modelo escolhe entre alternativas de um catálogo pequeno. Premissas muito específicas podem não se encaixar. Recomenda-se revisão por um adulto.
 - **Escudo do Mestre** contém spoilers. Após confirmar, o titular pode consultar o conjunto e editar marcos, missões e pistas em JSON. Os índices começam em zero. Preserve as referências e use 5, 10 ou 15 de ouro. As revisões ficam no banco. Pessoas que compartilham a sessão local têm o mesmo acesso.
 
 Para testar em ambiente descartável com o app em mock, execute `python3 -B tests/dossier.py`. Os testes com provedor HTTP simulado usam apenas loopback e schemas temporários em PostgreSQL via `TEST_DATABASE_URL` e `cargo test --locked -- --include-ignored`.
+
+## Jogar a primeira cena
+
+Em **Mesa**, escolha **Iniciar aventura** e confira o modelo. A partida fixa a revisão do dossiê ao começar. Recarregar recupera o turno e pede novo aceite antes de enviar ações ao provedor. A simulação usa uma partida separada. Volte ao modo real para recuperar uma partida definitiva.
+
+1. Selecione uma sugestão e clique em **OK**, ou escreva até 2.000 caracteres. Digitar substitui a sugestão.
+2. Experimente **Conversar**, **Investigar os arredores** e **Atravessar correndo** em mock. O simulador reconhece um conjunto limitado de verbos em português. Use ações diretas. No modo real, o servidor também exige um verbo reconhecido para autorizar investigação ou deslocamento.
+3. Confira as chances antes de rolar. É possível desistir até esse momento. Após rolar, revele o resultado mesmo que tenha recarregado a página. Se a narração falhar, retome ou mantenha o resultado já calculado. Custos e críticos têm consequências narrativas.
+4. Consulte **Turnos anteriores** na mesa ou **Histórico** para os eventos da campanha real. A simulação permanece na própria mesa.
+
+O Mestre usa `GM_MODEL` e recebe contexto público dos últimos seis turnos, dados narrativos, nome, papel, habilidades e sistema do protagonista. A narração pode ter incoerências. O motor controla local, personagens presentes, resultados e pistas únicas. Para condições de descoberta em texto livre, a investigação explícita e a confirmação são a aproximação adotada no MVP. No público infantil, o servidor usa falas de catálogo. Recomenda-se acompanhamento adulto.
+
+Por padrão, `MESA_DAILY_LIMIT=50` limita tentativas reais por instalação e dia UTC. `MESA_MAX_TOKENS=1024` limita a saída de cada chamada. A abertura, cada ação e a narração após revelar um teste podem consumir uma chamada cada. Não há reenvio automático. Uma retomada pode ser cobrada novamente. O ambiente continua local, com uma instância da API e identidade experimental por sessão.
+
+Em ambiente descartável com `AI_MODE=mock`, rode `python3 -B tests/scene.py` para verificar a mesa. O teste Rust `scene_recovery` usa um servidor HTTP de loopback e o PostgreSQL descartável de `TEST_DATABASE_URL`.

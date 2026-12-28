@@ -1,0 +1,261 @@
+use super::*;
+type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+const BAD: S = S::CONFLICT;
+fn private(_: sqlx::Error) -> S {
+    S::INTERNAL_SERVER_ERROR
+}
+const USED: &str =
+    "select count(*) from scene_usage where started>=date_trunc('day',clock_timestamp(),'UTC')";
+pub fn routes() -> Router<PgPool> {
+    Router::new().route("/api/campaigns/{c}/scene", get(read).post(send))
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cmd {
+    id: Id,
+    revision: Id,
+    version: i64,
+    seq: i64,
+    kind: String,
+    text: String,
+    confirmed: bool,
+}
+struct Game {
+    c: Id,
+    mock: bool,
+    seq: i64,
+    g: Value,
+    sheet: Value,
+    config: Value,
+}
+impl Game {
+    async fn load(t: &mut Tx<'_>, c: Id, cfg: &Config) -> Result<Self, S> {
+        let mock = cfg.mode == "mock";
+        let (book,serial,sheet,config):(Value,i64,Value,Value)=query_as("select d.parts,d.serial,s.body,m.config from campaigns m join sheets s on s.c=m.id join dossiers d on d.c=m.id where m.id=$1 and d.mock=$2 and d.state=$3 and not ($2 and exists(select 1 from dossiers where c=$1 and state='ready'))").bind(c).bind(mock).bind(if mock{"preview"}else{"ready"}).fetch_optional(&mut **t).await.map_err(private)?.ok_or(BAD)?;
+        let row:Option<(i64,Value,bool)>=query_as("select seq,game,coalesce(expires<=clock_timestamp() or revision<>$3,false) from scenes where c=$1 and mock=$2 for update").bind(c).bind(mock).bind(cfg.revision).fetch_optional(&mut **t).await.map_err(private)?;
+        let (seq,mut g,expired)=row.unwrap_or_else(||(0,json!({"book":book,"serial":serial,"phase":"idle","child":config["audience"]=="infantil","at":0,"found":[],"turns":[]}),false));
+        if expired && g["phase"] == "running" {
+            g["phase"] = json!("paused");
+            g["failure"] = json!("interrupted");
+            query("update scenes set game=$3,token=null where c=$1 and mock=$2")
+                .bind(c)
+                .bind(mock)
+                .bind(&g)
+                .execute(&mut **t)
+                .await
+                .map_err(private)?;
+        }
+        Ok(Self {
+            c,
+            mock,
+            seq,
+            g,
+            sheet,
+            config,
+        })
+    }
+    async fn save(
+        &mut self,
+        t: &mut Tx<'_>,
+        cfg: &Config,
+        token: Option<Id>,
+        publish: bool,
+    ) -> Result<(), S> {
+        self.seq += 1;
+        if publish && !self.mock {
+            let turn = self.g["turns"].as_array().unwrap().last().unwrap();
+            let v: i64 = query_scalar(
+                "update campaigns set version=version+1 where id=$1 returning version",
+            )
+            .bind(self.c)
+            .fetch_one(&mut **t)
+            .await
+            .map_err(private)?;
+            query("insert into events(c,seq,kind,payload) values($1,$2,'scene',$3)")
+                .bind(self.c)
+                .bind(v)
+                .bind(json!({"scene":turn}))
+                .execute(&mut **t)
+                .await
+                .map_err(private)?;
+        }
+        query("insert into scenes(c,mock,seq,game,token,expires,revision) values($1,$2,$3,$4,$5,clock_timestamp()+make_interval(secs=>$6),$7) on conflict(c,mock) do update set seq=$3,game=$4,token=$5,expires=excluded.expires,revision=$7")
+ .bind(self.c).bind(self.mock).bind(self.seq).bind(&self.g).bind(token).bind(cfg.timeout as f64+5.).bind(cfg.revision).execute(&mut **t).await.map_err(private)?;
+        Ok(())
+    }
+    async fn public(&self, t: &mut Tx<'_>, cfg: &Config, v: i64) -> Reply {
+        let g = &self.g;
+        let used: i64 = query_scalar(USED)
+            .fetch_one(&mut **t)
+            .await
+            .map_err(private)?;
+        let usage:Value=query_scalar("select jsonb_build_object('tokens',coalesce(sum(coalesce(input,0)::numeric+coalesce(output,0)),0),'partial',count(*) filter(where input is null or output is null)>0) from scene_usage where c=$1").bind(self.c).fetch_one(&mut **t).await.map_err(private)?;
+        let started = !g["turns"].as_array().unwrap().is_empty();
+        let revealed = !g["roll"].is_null() && g["phase"] != "hidden";
+        Ok(Json(
+            json!({"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":g["turns"],"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
+        ))
+    }
+    fn transition(&mut self, a: &Cmd) -> Result<bool, S> {
+        let g = &mut self.g;
+        match (g["phase"].as_str().unwrap(), a.kind.as_str()) {
+            ("idle", "open") => g["action"] = json!(""),
+            ("ready", "act") if !a.text.trim().is_empty() && a.text.chars().count() <= 2000 => {
+                g["action"] = json!(a.text.trim())
+            }
+            ("paused", "settle") if !g["roll"].is_null() => {
+                turn::settle(g);
+                return Ok(false);
+            }
+            ("paused" | "test" | "confirm", "cancel") if g["roll"].is_null() => {
+                turn::clear(g);
+                if g["turns"].as_array().unwrap().is_empty() {
+                    g["phase"] = json!("idle")
+                }
+                return Ok(false);
+            }
+            ("confirm", "confirm") => {
+                turn::apply(g);
+                turn::finish(g);
+                return Ok(false);
+            }
+            ("test", "roll") => {
+                turn::roll(g, &self.sheet)?;
+                return Ok(false);
+            }
+            ("hidden", "reveal") => turn::apply(g),
+            ("paused", "resume") => (),
+            _ => return Err(BAD),
+        }
+        g["phase"] = json!("running");
+        g["failure"] = Value::Null;
+        Ok(true)
+    }
+}
+async fn read(
+    State(p): State<PgPool>,
+    Path(c): Path<Id>,
+    h: HeaderMap,
+    Extension(cfg): Extension<Provider>,
+) -> Reply {
+    let (mut t, v) = commands::locked(&p, c, owner(&h)?).await?;
+    let game = Game::load(&mut t, c, &cfg).await?;
+    let out = game.public(&mut t, &cfg, v).await?;
+    t.commit().await.map_err(private)?;
+    Ok(out)
+}
+async fn send(
+    State(p): State<PgPool>,
+    Path(c): Path<Id>,
+    h: HeaderMap,
+    Extension(cfg): Extension<Provider>,
+    Json(a): Json<Cmd>,
+) -> Reply {
+    let who = owner(&h)?;
+    let (mut t, v) = commands::locked(&p, c, who).await?;
+    let mut game = Game::load(&mut t, c, &cfg).await?;
+    let old: Option<Value> = query_scalar("select body from scene_requests where c=$1 and id=$2")
+        .bind(c)
+        .bind(a.id)
+        .fetch_optional(&mut *t)
+        .await
+        .map_err(private)?;
+    if let Some(body) = old {
+        if body != json!(a) {
+            return Err(BAD);
+        }
+        let out = game.public(&mut t, &cfg, v).await?;
+        t.commit().await.map_err(private)?;
+        return Ok(out);
+    }
+    if !a.confirmed
+        || a.version != v
+        || a.seq != game.seq
+        || a.revision != cfg.revision
+        || cfg.error.is_some()
+        || a.kind != "act" && !a.text.is_empty()
+    {
+        return Err(BAD);
+    }
+    if query_scalar::<_,bool>("select exists(select 1 from rolls where c=$1 and revealed_at is null) or exists(select 1 from dossiers where c=$1 and state='running' and expires>clock_timestamp())").bind(c).fetch_one(&mut *t).await.map_err(private)?{return Err(BAD)}
+    let mut run = game.transition(&a)?;
+    let token = Id::new_v4();
+    if run && !game.mock {
+        query("select pg_advisory_xact_lock(67851292)")
+            .execute(&mut *t)
+            .await
+            .map_err(private)?;
+        if query_scalar::<_, i64>(USED)
+            .fetch_one(&mut *t)
+            .await
+            .map_err(private)?
+            >= cfg.scene_budget
+        {
+            game.g["phase"] = json!("paused");
+            game.g["failure"] = json!("quota");
+            run = false;
+        } else {
+            query("insert into scene_usage(token,c) values($1,$2)")
+                .bind(token)
+                .bind(c)
+                .execute(&mut *t)
+                .await
+                .map_err(private)?;
+        }
+    }
+    query("insert into scene_requests values($1,$2,$3)")
+        .bind(c)
+        .bind(a.id)
+        .bind(json!(a))
+        .execute(&mut *t)
+        .await
+        .map_err(private)?;
+    let publish = matches!(a.kind.as_str(), "confirm" | "settle");
+    game.save(&mut t, &cfg, run.then_some(token), publish)
+        .await?;
+    let out = game
+        .public(&mut t, &cfg, v + i64::from(publish && !game.mock))
+        .await?;
+    t.commit().await.map_err(private)?;
+    if run {
+        tokio::spawn(async move {
+            let _ = resolve(p, who, game, token, cfg).await;
+        });
+    }
+    Ok(out)
+}
+async fn resolve(p: PgPool, who: Id, mut game: Game, token: Id, cfg: Provider) -> Result<(), S> {
+    let mut usage = (None, None);
+    let response = if game.mock {
+        Ok(turn::mock(&game.g))
+    } else {
+        cfg.narrate(&turn::prompt(&game.g, &game.config, &game.sheet))
+            .await
+            .and_then(|a| {
+                usage = (a.input, a.output);
+                a.text
+                    .and_then(|x| serde_json::from_str(&x).ok())
+                    .ok_or("malformed")
+            })
+    };
+    if let Err(reason) = response.and_then(|r| turn::accept(&mut game.g, r, &game.sheet)) {
+        game.g["phase"] = json!("paused");
+        game.g["failure"] = json!(reason);
+    }
+    let (mut t, _) = commands::locked(&p, game.c, who).await?;
+    if !game.mock {
+        query("update scene_usage set input=$2,output=$3 where token=$1")
+            .bind(token)
+            .bind(usage.0)
+            .bind(usage.1)
+            .execute(&mut *t)
+            .await
+            .map_err(private)?;
+    }
+    let active:bool=query_scalar("select exists(select 1 from scenes where c=$1 and token=$2 and seq=$3 and expires>clock_timestamp() and revision=$4)").bind(game.c).bind(token).bind(game.seq).bind(cfg.revision).fetch_one(&mut *t).await.map_err(private)?;
+    if active {
+        let publish = game.g["phase"] == "ready";
+        game.save(&mut t, &cfg, None, publish).await?
+    }
+    t.commit().await.map_err(private)
+}

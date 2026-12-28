@@ -1,0 +1,50 @@
+"""Integração local, somente mock."""
+import dossier as d
+from uuid import uuid4
+from time import sleep
+m=d.m
+t=d.t
+p=m.p+"/scene"
+t.call(p,status=404)
+t.owner=d.previous
+original=m.state()
+def state():
+    for _ in range(150):
+        s=t.call(p)
+        if s["phase"]!="running":
+            return s
+        sleep(.03)
+    raise AssertionError("timeout")
+def body(kind,text=""):
+    s=state()
+    return dict(id=str(uuid4()),revision=s["revision"],version=s["version"],
+                seq=s["seq"],confirmed=True,kind=kind,text=text)
+def send(kind,text=""):
+    a=body(kind,text)
+    t.call(p,a)
+    return state()
+assert state()["phase"]=="idle"
+a=body("open")
+t.call(p,a|dict(confirmed=False),409)
+with m.ThreadPoolExecutor(2) as pool:
+    list(pool.map(lambda _:t.call(p,a),range(2)))
+assert len(state()["turns"])==1
+t.call(p,a|dict(id=str(uuid4())),409)
+assert send("act","Conversar")["turns"][-1]["speaker"]=="Lia"
+assert send("act","Investigar")["phase"]=="confirm"
+assert send("confirm")["turns"][-1]["clue"]
+assert send("act","Atravessar correndo")["phase"]=="test"
+m.send(m.cmd("sheet",sheet=m.sheet),409)
+assert send("cancel")["phase"]=="ready"
+assert send("act","Atravessar correndo")["phase"]=="test"
+assert send("roll")["phase"]=="hidden"
+assert "faces" not in str(state())
+r=body("reveal")
+t.call(p,r)
+s=state()
+assert s["turns"][-1]["roll"]["faces"]
+t.call(p,r)
+assert state()==s
+assert send("act","Caminhar")["place"]!=s["place"]
+assert original==m.state()==t.call(m.p+"/replay")
+print("OK cena, diálogo, pistas, movimento, rolagem, retomada, isolamento")

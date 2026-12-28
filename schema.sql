@@ -87,3 +87,17 @@ CREATE TABLE IF NOT EXISTS dossier_edits(
  c uuid,mock boolean,serial bigint,parts jsonb NOT NULL,changed timestamptz DEFAULT now(),
  PRIMARY KEY(c,mock,serial),FOREIGN KEY(c,mock) REFERENCES dossiers
 );
+
+CREATE TABLE IF NOT EXISTS scenes(
+ c uuid, mock boolean, seq bigint NOT NULL, game jsonb NOT NULL,
+ token uuid, expires timestamptz, revision uuid,
+ PRIMARY KEY(c,mock), FOREIGN KEY(c,mock) REFERENCES dossiers
+);
+CREATE TABLE IF NOT EXISTS scene_requests(
+ c uuid REFERENCES campaigns,id uuid, body jsonb NOT NULL,PRIMARY KEY(c,id)
+);
+CREATE TABLE IF NOT EXISTS scene_usage(
+ token uuid PRIMARY KEY,c uuid REFERENCES campaigns,started timestamptz DEFAULT clock_timestamp(),
+ input bigint,output bigint
+);
+CREATE INDEX IF NOT EXISTS scene_day ON scene_usage(started);
