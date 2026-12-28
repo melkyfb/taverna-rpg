@@ -18,9 +18,15 @@ CREATE TABLE IF NOT EXISTS events(c uuid REFERENCES campaigns, seq bigint,
  request_id uuid, kind text NOT NULL, payload jsonb NOT NULL, schema_version int DEFAULT 1,
  PRIMARY KEY(c,seq), UNIQUE(c,request_id), FOREIGN KEY(c,request_id) REFERENCES requests);
 CREATE OR REPLACE FUNCTION protect_history() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN RAISE EXCEPTION 'append only'; END $$;
+BEGIN
+ IF TG_OP='DELETE' AND pg_trigger_depth()=2
+    AND OLD.c::text=current_setting('taverna.purging_campaign',true) THEN
+   RETURN OLD;
+ END IF;
+ RAISE EXCEPTION 'append only';
+END $$;
 CREATE OR REPLACE TRIGGER protect_history BEFORE UPDATE OR DELETE ON events
- FOR EACH STATEMENT EXECUTE FUNCTION protect_history();
+ FOR EACH ROW EXECUTE FUNCTION protect_history();
 
 -- PR #2: an old campaign remains playable without a sheet.
 CREATE TABLE IF NOT EXISTS sheets(
@@ -137,3 +143,38 @@ ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS batch_started timestamptz;
 ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS last_activity timestamptz;
 ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS recoverable boolean NOT NULL DEFAULT false;
+
+-- Only deleting the parent campaign may remove its append-only history.
+CREATE OR REPLACE FUNCTION purge_campaign() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ DELETE FROM memories WHERE c=OLD.id;
+ DELETE FROM scenes WHERE c=OLD.id;
+ DELETE FROM scene_requests WHERE c=OLD.id;
+ DELETE FROM scene_usage WHERE c=OLD.id;
+ DELETE FROM embedding_usage WHERE c=OLD.id;
+ DELETE FROM dossier_edits WHERE c=OLD.id;
+ DELETE FROM dossier_requests WHERE c=OLD.id;
+ DELETE FROM dossier_usage WHERE c=OLD.id;
+ DELETE FROM dossiers WHERE c=OLD.id;
+ PERFORM set_config('taverna.purging_campaign',OLD.id::text,true);
+ DELETE FROM events WHERE c=OLD.id;
+ PERFORM set_config('taverna.purging_campaign','',true);
+ DELETE FROM requests WHERE c=OLD.id;
+ DELETE FROM rolls WHERE c=OLD.id;
+ DELETE FROM commands WHERE c=OLD.id;
+ DELETE FROM sheets WHERE c=OLD.id;
+ DELETE FROM custody WHERE c=OLD.id;
+ DELETE FROM items WHERE c=OLD.id;
+ DELETE FROM actors WHERE c=OLD.id;
+ DELETE FROM rooms WHERE c=OLD.id;
+ DELETE FROM creations WHERE campaign=OLD.id;
+ RETURN OLD;
+END $$;
+CREATE OR REPLACE TRIGGER purge_campaign BEFORE DELETE ON campaigns
+ FOR EACH ROW EXECUTE FUNCTION purge_campaign();
+
+CREATE OR REPLACE FUNCTION campaign_snapshot(m campaigns) RETURNS jsonb LANGUAGE sql STABLE AS $$
+ SELECT jsonb_build_array(m.version,
+   (SELECT jsonb_agg(jsonb_build_array(mock,seq) ORDER BY mock) FROM scenes WHERE c=m.id),
+   (SELECT jsonb_agg(jsonb_build_array(mock,batch,serial,state) ORDER BY mock) FROM dossiers WHERE c=m.id))
+$$;

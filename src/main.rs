@@ -28,7 +28,7 @@ fn view(c: Id, i: Option<Id>, v: i64, config: Option<Value>) -> Json<Value> {
 async fn show(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> Reply {
     let state=query_scalar("select jsonb_build_object('id',m.id,'config',m.config,'item',k.item,'version',m.version,
     'held',k.actor is not null,'sheet',s.body,'history',coalesce(
-    (select jsonb_agg(payload order by seq) from events where c=m.id and kind in ('sheet','roll','sealed','scene')),'[]'))
+    (select jsonb_agg(payload order by seq) from events where c=m.id and (kind <> 'scene' or seq > coalesce((select max(seq) from events where c=m.id and kind='reset'),0)) and kind in ('sheet','roll','sealed','scene')),'[]'))
     from campaigns m left join custody k on k.c=m.id left join sheets s on s.c=m.id
     where m.id=$1 and m.owner=$2").bind(c).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
     Ok(Json(state))
@@ -45,7 +45,7 @@ async fn replay(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> 
     let real = k == "configured";
     let config = real.then(|| initial["config"].clone());
     let mut state = view(c, item, *v, config).0;
-    let mut history = vec![];
+    let mut history: Vec<&Value> = vec![];
     for (n, (seq, k, data, s, _)) in rows.iter().enumerate().skip(1) {
         if *seq != n as i64 + 1 || *s != 1 {
             return Err(S::CONFLICT);
@@ -54,6 +54,7 @@ async fn replay(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> 
             campaigns::project(&mut state["config"], k, data)?
         }
         match k.as_str() {
+            "reset" if real => history.retain(|v| v.get("scene").is_none()),
             "participant" if real => (),
             "sealed" if real && data == &json!({"sealed":true}) => history.push(data),
             "scene" if real && data["scene"].is_object() => {
@@ -162,6 +163,7 @@ async fn main() {
             "/api/campaigns",
             post(campaigns::create).get(campaigns::list),
         )
+        .route("/api/campaigns/{c}/manage", post(campaigns::manage))
         .route("/api/campaigns/{c}/open", post(campaigns::opened))
         .route("/api/campaigns/{c}", get(show))
         .route("/api/campaigns/{c}/actions", post(submit))

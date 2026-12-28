@@ -167,3 +167,55 @@ nav {
     gap: 6px;
   }
 }
+
+.card .manage {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 18px;
+  padding-top: 10px;
+  border-top: 1px solid #455344;
+}
+.manage button.reset {
+  font-size: 14px;
+  padding: 8px 0;
+}
+.manage .danger {
+  color: #f3a99b;
+}
+dialog.management {
+  width: min(440px, 92vw);
+  box-sizing: border-box;
+  border: 1px solid #947955;
+  border-radius: 12px;
+  padding: clamp(18px, 4vw, 30px);
+  background: #192620;
+  color: #f4ebdb;
+  overflow-wrap: anywhere;
+}
+.management::backdrop {
+  background: #07100dda;
+}
+.management h2 {
+  margin-top: 0;
+}
+.management strong {
+  color: #e8ca90;
+  white-space: pre-wrap;
+}
+.management input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  box-sizing: border-box;
+}
+.management .line {
+  margin-top: 24px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.management .confirmAction {
+  background: #973f34;
+  color: white;
+}

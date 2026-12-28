@@ -167,6 +167,7 @@ pub async fn list(State(p): State<PgPool>, h: HeaderMap) -> Reply {
  'id',m.id,'name',coalesce(config->>'name','A Chave da Taverna · '||right(m.id::text,8)),
  'demo',config is null,'genre',config->>'genre','system',coalesce(config->>'system',s.body->>'system'),
  'opened',opened,'ready',s.c is not null,
+ 'snapshot',campaign_snapshot(m),'started',exists(select 1 from scenes where c=m.id),
  'pending',exists(select 1 from rolls where c=m.id and revealed_at is null))
  from campaigns m left join sheets s on s.c=m.id
  where owner=$1 order by opened desc nulls last,m.id").bind(owner(&h)?).fetch_all(&p).await.map_err(db)?;
@@ -201,4 +202,110 @@ pub fn project(config: &mut Value, kind: &str, payload: &Value) -> Result<(), S>
         _ => return Err(S::CONFLICT),
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Management {
+    action: String,
+    name: String,
+    snapshot: Value,
+}
+
+pub async fn manage(
+    State(p): State<PgPool>,
+    h: HeaderMap,
+    Path(c): Path<Id>,
+    Json(cmd): Json<Management>,
+) -> Reply {
+    let mut tx = p.begin().await.map_err(db)?;
+    let name:String=query_scalar("select coalesce(config->>'name','A Chave da Taverna · '||right(id::text,8)) from campaigns where id=$1 and owner=$2 for update")
+        .bind(c).bind(owner(&h)?).fetch_optional(&mut *tx).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
+    let valid: bool = query_scalar(
+        "select campaign_snapshot(m)=$2
+      and not exists(select 1 from scenes where c=m.id and token is not null and expires>now())
+      and not exists(select 1 from dossiers where c=m.id and state='running' and expires>now())
+      and not exists(select 1 from requests where c=m.id and status='pending')
+      from campaigns m where id=$1",
+    )
+    .bind(c)
+    .bind(cmd.snapshot)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    if !valid || name != cmd.name {
+        return Err(S::CONFLICT);
+    }
+    match cmd.action.as_str() {
+        "delete" => {
+            query("delete from campaigns where id=$1")
+                .bind(c)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        "reset" => {
+            query("delete from memories where c=$1")
+                .bind(c)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            let result = query("delete from scenes where c=$1")
+                .bind(c)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            if result.rows_affected() == 0 {
+                return Err(S::CONFLICT);
+            }
+            query("with changed as (update campaigns set version=version+1 where id=$1 returning version)
+          insert into events(c,seq,kind,payload) select $1,version,'reset','{}' from changed")
+          .bind(c).execute(&mut *tx).await.map_err(db)?;
+        }
+        _ => return Err(INVALID),
+    }
+    tx.commit().await.map_err(db)?;
+    Ok(Json(json!({"ok":true})))
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn history_is_removed_only_with_its_campaign() {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let schema = format!("fixture_{}", Id::new_v4().simple());
+    sqlx::raw_sql(&format!(
+        "create schema {schema}; set local search_path to {schema};"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!("../schema.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        r#"
+        insert into campaigns(id,owner) values(gen_random_uuid(),gen_random_uuid());
+        insert into events(c,seq,kind,payload) select id,1,'configured','{}' from campaigns;
+        do $$ begin
+          begin
+            delete from events;
+            raise exception 'unguarded deletion';
+          exception when raise_exception then
+            if sqlerrm <> 'append only' then raise; end if;
+          end;
+          if (select count(*) from events) <> 1 then raise exception 'missing event'; end if;
+          delete from campaigns;
+          if exists(select from events) then raise exception 'orphaned event'; end if;
+        end $$;
+    "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
 }
