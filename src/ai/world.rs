@@ -160,11 +160,17 @@ mod growth_tests {
         progress::init(&mut g, &json!(1));
         g["action"] = json!("Procuro uma padaria para trabalhar. Gostaria de conhecer a dona.");
         let before = g.clone();
+        for destination in ["Farol", "Praia da Vila", "Biblioteca do Vale"] {
+            let wrong = json!({"kind":"look","text":"Você encontra um caminho.","expansion":{"place":destination,"people":[]}});
+            assert!(turn::accept(&mut g, wrong, &Value::Null).is_err());
+            assert_eq!(g, before);
+        }
         let reply = json!({"kind":"look","text":"A porta da Padaria da Vila está entreaberta.","risk":false,"attr":0,"dc":10,"skill":null,"mode":0,"reason":""});
         assert!(turn::accept(&mut g, reply.clone(), &Value::Null).is_err());
         assert_eq!(g, before);
         let prompt = turn::prompt(&g, &Value::Null, &Value::Null, &Value::Null);
         assert!(prompt.contains(r#""expansion":{"place""#));
+        assert!(prompt.contains("Padaria") && !prompt.contains("Lontra gentil"));
         let mut valid = reply;
         valid["expansion"] = json!({"place":"Padaria da Vila","people":[{"name":"Ana","profile":"Padeira da vila","motive":"Manter a loja aberta"}]});
         turn::accept(&mut g, valid, &Value::Null).unwrap();
