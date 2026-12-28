@@ -19,6 +19,8 @@ services:
       AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-120}
       AI_MAX_RETRIES: ${AI_MAX_RETRIES:-0}
       AI_DAILY_TEST_LIMIT: ${AI_DAILY_TEST_LIMIT:-10}
+      DOSSIE_MAX_TOKENS: ${DOSSIE_MAX_TOKENS:-2048}
+      DOSSIE_DAILY_LIMIT: ${DOSSIE_DAILY_LIMIT:-10}
     networks: [default, inference]
     depends_on:
       db:

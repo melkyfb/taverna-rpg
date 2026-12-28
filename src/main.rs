@@ -28,7 +28,7 @@ fn view(c: Id, i: Option<Id>, v: i64, config: Option<Value>) -> Json<Value> {
 async fn show(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> Reply {
     let state=query_scalar("select jsonb_build_object('id',m.id,'config',m.config,'item',k.item,'version',m.version,
     'held',k.actor is not null,'sheet',s.body,'history',coalesce(
-    (select jsonb_agg(payload order by seq) from events where c=m.id and kind in ('sheet','roll')),'[]'))
+    (select jsonb_agg(payload order by seq) from events where c=m.id and kind in ('sheet','roll','sealed')),'[]'))
     from campaigns m left join custody k on k.c=m.id left join sheets s on s.c=m.id
     where m.id=$1 and m.owner=$2").bind(c).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
     Ok(Json(state))
@@ -55,6 +55,7 @@ async fn replay(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> 
         }
         match k.as_str() {
             "participant" if real => (),
+            "sealed" if real && data == &json!({"sealed":true}) => history.push(data),
             "taken" if !real && data == initial && state["held"] == false => {
                 state["held"] = json!(true)
             }

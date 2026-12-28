@@ -21,7 +21,7 @@ enum Action {
 }
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
-async fn locked(pool: &PgPool, c: Id, o: Id) -> Result<(Tx<'_>, i64), S> {
+pub(crate) async fn locked(pool: &PgPool, c: Id, o: Id) -> Result<(Tx<'_>, i64), S> {
     let mut t = pool.begin().await.map_err(db)?;
     let v = query_scalar("select version from campaigns where id=$1 and owner=$2 for update")
         .bind(c)
@@ -71,7 +71,7 @@ pub async fn pending(State(p): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -
     )))
 }
 pub async fn blocked(t: &mut Tx<'_>, c: Id) -> Result<bool, S> {
-    query_scalar("select exists(select 1 from rolls where c=$1 and revealed_at is null)")
+    query_scalar("select exists(select 1 from rolls where c=$1 and revealed_at is null) or exists(select 1 from dossiers where c=$1 and state='running' and expires>clock_timestamp())")
         .bind(c)
         .fetch_one(&mut **t)
         .await

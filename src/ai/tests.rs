@@ -213,3 +213,147 @@ async fn global_limit() {
         .await
         .unwrap();
 }
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn adventure_recovery() {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap();
+    let db = PgPool::connect(&url).await.unwrap();
+    let schema = format!("test_{}", Id::new_v4().simple());
+    query(&format!("create schema {schema}"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let opt = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", &schema)]);
+    let p = PgPool::connect_with(opt).await.unwrap();
+    sqlx::raw_sql(include_str!("../../schema.sql"))
+        .execute(&p)
+        .await
+        .unwrap();
+    let who = Id::new_v4();
+    let c = Id::new_v4();
+    let actor = Id::new_v4();
+    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
+        .bind(c)
+        .bind(who)
+        .bind(json!({"participants":[],"audience":"adulto"}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into actors(c,id) values($1,$2)")
+        .bind(c)
+        .bind(actor)
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into sheets values($1,$2,$3)")
+        .bind(c)
+        .bind(actor)
+        .bind(json!({"name":"Lua","skills":[],"role":"Guia","gold":99,"notes":"privado"}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns").execute(&p).await.unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let base=serve(Router::new().route("/chat/completions",post(move|Json(body):Json<Value>|{
+ let i=count.fetch_add(1,Ordering::SeqCst);
+ async move{
+ assert_eq!(body["model"],"mestre");assert_eq!(body["max_tokens"],2048);
+ assert!(!body.to_string().contains("privado"));
+ let content=match i{
+ 0..=2=>story::sample(false)[i].to_string(),
+ 3=>"invalid".into(),
+ 4=>{tokio::time::sleep(Duration::from_millis(200)).await;story::sample(false)[3].to_string()},
+ 5..=6=>story::sample(false)[i-2].to_string(),
+ _=>panic!("unexpected call")
+ };
+ Json(json!({"choices":[{"message":{"content":content}}],"usage":{"prompt_tokens":2,"completion_tokens":3}}))
+ }
+ }))).await;
+    let client = reqwest::Client::new();
+    let mut batch = Value::Null;
+    for (n, expected) in ["malformed", "quota", "interrupted", "ready"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut cfg = provider::fixture(&base);
+        if n == 1 {
+            cfg.budget = 4
+        }
+        let revision = cfg.revision;
+        let api = serve(
+            dossier::routes()
+                .layer(Extension(Arc::new(cfg)))
+                .with_state(p.clone()),
+        )
+        .await;
+        let path = format!("{api}/api/campaigns/{c}/dossier");
+        let id = Id::new_v4();
+        let body = json!({"id":id,"revision":revision,"version":1,"action":if n==0{"start"}else{"resume"},"confirmed":true,"batch":batch});
+        let r = client
+            .post(&path)
+            .header("x-session", who.to_string())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), S::OK);
+        batch = json!(id);
+        if n == 2 {
+            for _ in 0..100 {
+                if hits.load(Ordering::SeqCst) == 5 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await
+            }
+            query("update dossiers set expires=now()-interval '1 second'")
+                .execute(&p)
+                .await
+                .unwrap();
+        }
+        let mut state = Value::Null;
+        for _ in 0..100 {
+            state = client
+                .get(&path)
+                .header("x-session", who.to_string())
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if state["state"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!state.to_string().contains("Farol"));
+        if n < 3 {
+            assert_eq!(state["failure"], expected, "{state}");
+            assert_eq!(state["done"], 3);
+        } else {
+            assert_eq!(state["state"], expected);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 7);
+    let mut h = HeaderMap::new();
+    h.insert("x-session", who.to_string().parse().unwrap());
+    let state = replay(State(p.clone()), h, Path(c)).await.unwrap().0;
+    assert_eq!(state["history"], json!([{"sealed":true}]));
+    assert_eq!(
+        query_scalar::<_, i32>("select jsonb_array_length(parts) from dossiers")
+            .fetch_one(&p)
+            .await
+            .unwrap(),
+        5
+    );
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}

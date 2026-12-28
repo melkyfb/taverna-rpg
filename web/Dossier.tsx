@@ -1,0 +1,305 @@
+import { useState, useEffect } from "react";
+import { api } from "./api";
+import "./dossier.css";
+type Status = {
+  state: string;
+  child: boolean;
+  mode: string;
+  model: string;
+  version: number;
+  revision: string;
+  batch?: string;
+  action: string;
+  done: number;
+  remaining: number;
+  cap: number;
+  repair?: number;
+  error?: string;
+  failure?: string;
+  usage: { tokens: number; partial: boolean };
+};
+type Secret = {
+  batch: string;
+  serial: number;
+  parts: unknown[];
+  child: boolean;
+};
+const reasons: Record<string, string> = {
+  quota: "Cota diária esgotada. Retome após 00h UTC.",
+  interrupted: "Preparação interrompida.",
+  timeout: "Tempo de resposta esgotado.",
+  invalid: "Conteúdo incompatível com a aventura.",
+  malformed: "Resposta incompleta ou fora do formato.",
+  auth: "Verifique a credencial do provedor.",
+  rate_limited: "O provedor limitou as chamadas.",
+  missing: "Modelo indisponível.",
+};
+export function Dossier({
+  id,
+  version,
+  refresh,
+}: {
+  id: string;
+  version: number;
+  refresh: () => Promise<void>;
+}) {
+  const path = "/" + id + "/dossier";
+  const [s, set] = useState<Status>();
+  const [review, ask] = useState("");
+  const [busy, lock] = useState(false);
+  const [error, warn] = useState("");
+  const [doc, show] = useState<Secret>();
+  const [draft, edit] = useState("");
+  const [retry, again] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    let timer: number;
+    async function read() {
+      try {
+        const value: Status = await api(path);
+        if (!alive) return;
+        if (value.version !== version) {
+          await refresh();
+          return;
+        }
+        set(value);
+        if (value.state === "running") timer = window.setTimeout(read, 850);
+      } catch {
+        if (alive) warn("Não foi possível consultar a preparação.");
+      }
+    }
+    void read();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [path, version, retry]);
+  async function send(action: string) {
+    if (!s) return;
+    lock(true);
+    warn("");
+    try {
+      if (action === "shield" || action === "save") {
+        const b =
+          action === "save"
+            ? { serial: doc?.serial, changes: JSON.parse(draft) }
+            : {};
+        const value: Secret = await api(path + "/shield", {
+          confirmed: true,
+          batch: doc?.batch ?? s.batch,
+          ...b,
+        });
+        show({ ...value, batch: s.batch! });
+        edit(JSON.stringify(value.parts.slice(1, 4), null, 2));
+      } else {
+        set(
+          await api(path, {
+            confirmed: true,
+            revision: s.revision,
+            version,
+            batch: s.batch,
+            action: s.action,
+            id: crypto.randomUUID(),
+          }),
+        );
+        again((x) => x + 1);
+      }
+    } catch (e) {
+      warn(
+        String(e).includes("409")
+          ? "Versão alterada ou ação pendente. Atualize antes de continuar."
+          : action === "save"
+            ? "Confira o JSON, os campos e as referências."
+            : "Falha de comunicação. Atualize o estado antes de tentar novamente.",
+      );
+    } finally {
+      lock(false);
+      ask("");
+    }
+  }
+  const mock = s?.mode === "mock";
+  const count = 5 - (s?.action === "restart" ? 0 : (s?.repair ?? s?.done ?? 0));
+  const button =
+    s?.action === "restart"
+      ? "Reiniciar rascunho"
+      : s?.action === "repair"
+        ? "Corrigir a partir da etapa " + (6 - count)
+        : s?.action === "resume"
+          ? "Retomar"
+          : "Preparar aventura";
+  return (
+    <div className="dossier">
+      {error && (
+        <p role="alert">
+          {error}{" "}
+          <button
+            onClick={() => {
+              warn("");
+              again((x) => x + 1);
+            }}
+          >
+            Atualizar
+          </button>
+        </p>
+      )}
+      {s && (
+        <>
+          <small>Caderno do Mestre</small>
+          {s.state === "ready" || s.state === "preview" ? (
+            <>
+              <h2>
+                {s.state === "ready"
+                  ? "Aventura preparada pelo Mestre"
+                  : "Simulação concluída"}
+              </h2>
+              {s.state === "preview" && (
+                <p>
+                  Prévia de teste. A aventura definitiva continua disponível ao
+                  configurar um modelo real.
+                </p>
+              )}
+              {doc ? (
+                <div className="shield">
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      show(undefined);
+                      edit("");
+                      warn("");
+                    }}
+                  >
+                    Fechar Escudo
+                  </button>
+                  <h3>Escudo do Mestre · revisão {doc.serial}</h3>
+                  <details>
+                    <summary>Premissa e mundo</summary>
+                    <pre>
+                      {JSON.stringify([doc.parts[0], doc.parts[4]], null, 2)}
+                    </pre>
+                  </details>
+                  <p>
+                    Preserve a estrutura e os índices. Ouro permitido em cada
+                    missão — 5, 10 ou 15.{" "}
+                    {doc.child &&
+                      "No modo infantil, altere apenas o ouro e a ordem das pistas."}
+                  </p>
+                  <label>
+                    Marcos, missões e pistas (JSON)
+                    <textarea
+                      rows={15}
+                      spellCheck={false}
+                      autoComplete="off"
+                      value={draft}
+                      onChange={(e) => edit(e.target.value)}
+                    />
+                  </label>
+                  <button disabled={busy} onClick={() => send("save")}>
+                    Salvar revisão
+                  </button>
+                </div>
+              ) : review === "shield" ? (
+                <>
+                  <p>Contém spoilers. Você verá os segredos desta aventura.</p>
+                  <button disabled={busy} onClick={() => send("shield")}>
+                    Revelar segredos
+                  </button>
+                  <button disabled={busy} onClick={() => ask("")}>
+                    Voltar
+                  </button>
+                </>
+              ) : (
+                <button onClick={() => ask("shield")}>Escudo do Mestre</button>
+              )}
+            </>
+          ) : s.error ? (
+            <p>Confira {s.error} na configuração de IA.</p>
+          ) : (
+            <>
+              {s.state !== "idle" && (
+                <div role="status">
+                  <p>
+                    Etapa {Math.min(6, s.done + 1)} de 6 ·{" "}
+                    {s.failure
+                      ? reasons[s.failure] || "Falha no provedor."
+                      : "Preparando a aventura…"}
+                  </p>
+                  <progress value={s.done} max="6" />
+                </div>
+              )}
+              {s.action === "restart" && (
+                <p>
+                  Os dados da mesa ou o destino mudaram. Reiniciar descarta as
+                  etapas do rascunho.
+                </p>
+              )}
+              {s.action &&
+                (!review ? (
+                  <button
+                    disabled={busy || !!error}
+                    onClick={() => ask("start")}
+                  >
+                    {button}
+                  </button>
+                ) : (
+                  <>
+                    <h3>
+                      {s.mode} · {s.model}
+                    </h3>
+                    {s.child && !mock && (
+                      <p>
+                        Modo infantil limitado a combinações de cenas
+                        pré-aprovadas. O modelo recebe premissa, gênero, tom,
+                        ambientação e contexto. Retomar pode gerar nova
+                        cobrança. Recomenda-se revisão por um adulto.
+                      </p>
+                    )}
+                    <p>
+                      {mock
+                        ? "Simulação local com dados de teste. Nenhuma chamada de rede."
+                        : "Até " +
+                          count +
+                          " chamadas de " +
+                          s.cap +
+                          " tokens de saída cada. Restam " +
+                          s.remaining +
+                          " tentativas hoje (UTC)."}
+                    </p>
+                    {!mock && !s.child && (
+                      <p>
+                        Serão enviados os dados da campanha, participantes,
+                        nome, papel e habilidades do protagonista e contexto das
+                        etapas anteriores. Uma etapa interrompida pode ser
+                        cobrada novamente.
+                      </p>
+                    )}
+                    {["docker", "remote"].includes(s.mode) && (
+                      <p>
+                        O provedor pode cobrar pelo uso e processar dados por
+                        terceiros.
+                      </p>
+                    )}
+                    <button disabled={busy} onClick={() => send("start")}>
+                      {s.action === "restart"
+                        ? "Confirmar descarte e reiniciar"
+                        : s.action === "repair"
+                          ? "Confirmar correção"
+                          : "Confirmar e preparar"}
+                    </button>
+                    <button disabled={busy} onClick={() => ask("")}>
+                      Voltar
+                    </button>
+                  </>
+                ))}
+            </>
+          )}
+          {(s.usage.tokens > 0 || s.usage.partial) && (
+            <p>
+              Tokens conhecidos da campanha · {s.usage.tokens}
+              {s.usage.partial ? " (consumo incompleto)" : ""}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
