@@ -58,6 +58,7 @@ impl Config {
         self.mode = match get("AI_MODE").as_str() {
             "" | "mock" => "mock",
             "remote" => "remote",
+
             "local" => "local",
             _ => return Err("AI_MODE"),
         };
@@ -79,7 +80,20 @@ impl Config {
             self.models = ["Simulador".into(), "Simulador".into(), "Simulador".into()];
             return Ok(());
         }
-        let key = if self.mode == "remote" {
+        // Only use the bridge for the local loopback target explicitly selected in .env.
+        // Switching to remote or mock must never forward another provider's key.
+        let mut base = get("AI_BASE_URL").trim_end_matches('/').to_string();
+        if self.mode == "local" && !get("AI_DOCKER_ENDPOINT").is_empty() {
+            let host_port = get("AI_DOCKER_HOST_PORT")
+                .parse::<u16>()
+                .map_err(|_| "AI_DOCKER_HOST_PORT")?;
+            if host_port == 0 || base != format!("http://127.0.0.1:{host_port}/v1") {
+                return Err("AI_BASE_URL");
+            }
+            self.mode = "docker";
+            base = get("AI_DOCKER_ENDPOINT");
+        }
+        let key = if matches!(self.mode, "remote" | "docker") {
             get("AI_API_KEY")
         } else {
             String::new()
@@ -102,12 +116,24 @@ impl Config {
             }
             self.models[i] = model;
         }
-        let base = get("AI_BASE_URL").trim_end_matches('/').to_string();
+
         let base = if self.mode == "local" {
             if !base.is_empty() && base != LOCAL {
                 return Err("AI_BASE_URL");
             }
             LOCAL.into()
+        } else if self.mode == "docker" {
+            // The Compose bridge has one trusted DNS alias. Never forward a key to a free-form HTTP URL.
+            let port = base
+                .strip_prefix("http://taverna-ia.invalid:")
+                .and_then(|s| s.strip_suffix("/v1"))
+                .and_then(|s| s.parse::<u16>().ok())
+                .filter(|n| *n > 0)
+                .ok_or("AI_BASE_URL")?;
+            if HeaderValue::from_str(&key).is_err() {
+                return Err("AI_API_KEY");
+            }
+            format!("http://taverna-ia.invalid:{port}/v1")
         } else {
             let url = Url::parse(&base).map_err(|_| "AI_BASE_URL")?;
             if url.scheme() != "https"
@@ -256,6 +282,52 @@ pub(super) fn fixture(base: &str) -> Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bridge_keeps_remote_credentials_on_remote_endpoint() {
+        let cfg = Config::read(|k| {
+            match k {
+                "AI_MODE" => "remote",
+                "AI_BASE_URL" => "https://example.invalid/v1",
+                "GM_MODEL" => "mestre",
+                "AI_API_KEY" => "secret",
+                "AI_DOCKER_ENDPOINT" => "http://taverna-ia.invalid:3001/v1",
+                "AI_DOCKER_HOST_PORT" => "3001",
+                _ => "",
+            }
+            .into()
+        });
+        assert!(matches!(cfg.adapter,Adapter::Http{base,..} if base=="https://example.invalid/v1"));
+    }
+
+    #[test]
+    fn docker_endpoint() {
+        let config = |addr: &str| {
+            Config::read(|k| {
+                match k {
+                    "AI_MODE" => "local",
+                    "AI_DOCKER_HOST_PORT" => "3001",
+                    "AI_BASE_URL" => "http://127.0.0.1:3001/v1",
+                    "GM_MODEL" => "mestre",
+                    "AI_API_KEY" => "secret",
+                    "AI_DOCKER_ENDPOINT" => addr,
+                    _ => "",
+                }
+                .into()
+            })
+        };
+        let c = config("http://taverna-ia.invalid:8000/v1");
+        assert_eq!(c.error, None);
+        assert!(matches!(c.adapter,Adapter::Http{key,..} if key=="secret"));
+        for url in [
+            "http://127.0.0.1:3001/v1",
+            "http://taverna-ia.invalid.evil:123/v1",
+            "http://taverna-ia.invalid:80/v1?q",
+            "http://example.org:80/v1",
+            "http://taverna-ia.invalid:0/v1",
+        ] {
+            assert_eq!(config(url).error, Some("AI_BASE_URL"));
+        }
+    }
     #[test]
     fn config_limits() {
         assert_eq!(Config::read(|_| String::new()).mode, "mock");
