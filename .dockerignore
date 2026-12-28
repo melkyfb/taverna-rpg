@@ -4,6 +4,8 @@
 !schema.sql
 !src/
 !src/*.rs
+!src/ai/
+!src/ai/*.rs
 !web/
 !web/*.json
 !web/*.html

@@ -10,7 +10,7 @@ Essa é a pergunta central da Taverna. O projeto explora como dar continuidade a
 
 Em **Nova campanha**, escolha o sistema, o público e a dificuldade. Defina o gênero e o tom, acrescente uma premissa e revise tudo antes de confirmar. Em **Detalhes**, você pode adicionar participantes. O primeiro jogador local é o protagonista e tem a única ficha jogável desta versão. Abra **Dados** para testar os atributos.
 
-As campanhas começam sem cena, itens ou história. A geração do dossiê do Mestre e a narração livre virão em etapas futuras. Nenhum modelo é chamado nesta versão. A biblioteca é vinculada ao perfil do navegador e ao endereço usado para acessar a mesa. Mantenha o mesmo endereço, inclusive o nome do host e a porta, para recuperar a sessão.
+As campanhas começam sem cena, itens ou história. A geração do dossiê do Mestre e a narração livre virão em etapas futuras. As campanhas ainda não chamam modelos. Na biblioteca, o [painel de inteligência artificial](docs/ia.md) permite testar o simulador, Ollama ou um provedor remoto compatível. A biblioteca é vinculada ao perfil do navegador e ao endereço usado para acessar a mesa. Mantenha o mesmo endereço, inclusive o nome do host e a porta, para recuperar a sessão.
 
 ## Demonstração · A Chave da Taverna
 
@@ -47,9 +47,13 @@ cargo run --locked
 
 A API serve a interface pelo mesmo endereço. O worker é uma tarefa Tokio no mesmo processo. Para esta única ação, a linha de pedido também guarda a reserva do trabalho e cada versão gera um evento. A consulta de resultado usa polling. A demo não exige modelos, cache nem credenciais externas. Use apenas no computador local. A autenticação é experimental.
 
+### Verificar o painel de IA
+
+Com **AI_MODE=mock**, abra **Inteligência artificial** na biblioteca, escolha uma função e teste a conexão e a geração. Para trocar de provedor, consulte o [guia de configuração e consumo](docs/ia.md). A configuração via .env é carregada pelo Docker Compose. Para execução direta com Cargo, exporte as variáveis no ambiente do servidor.
+
 ### Verificar
 
-Com a mesa ligada, rode `python3 -B tests/rolls.py` e `python3 -B tests/campaigns.py`. O teste cria campanhas sintéticas e confere concorrência, repetição e reconstrução. Para os testes Rust, use `cargo test`. O teste de reserva exige uma base descartável isolada em TEST_DATABASE_URL, sem outro worker, e `cargo test -- --include-ignored`.
+Com a mesa ligada, rode `python3 -B tests/rolls.py`, `python3 -B tests/campaigns.py` e `python3 -B tests/ai.py` em modo simulado. O teste cria campanhas sintéticas e confere concorrência, repetição e reconstrução. Para os testes Rust, use `cargo test`. O teste de reserva exige uma base descartável isolada em TEST_DATABASE_URL, sem outro worker, e `cargo test -- --include-ignored`.
 
 [Conheça o fluxo de uma jogada e os testes previstos](docs/arquitetura.md)
 
@@ -78,7 +82,8 @@ flowchart LR
 - [x] Criar uma campanha e concluir a transferência determinística da chave.
 - [x] Retomar a mesa após uma interrupção sem repetir efeitos.
 - [x] Criar e retomar campanhas locais em uma biblioteca separada da demonstração.
-- [ ] Integrar modelos configuráveis e validar a memória de cada personagem.
+- [x] Testar modelos configuráveis e acompanhar consumo na biblioteca.
+- [ ] Integrar o Mestre à campanha e validar a memória de cada personagem.
 - [ ] Publicar uma demonstração jogável com uma aventura curta.
 
 O MVP será desenvolvido localmente. A avaliação de hospedagem na AWS fica para depois da validação da mesa.

@@ -46,3 +46,24 @@ CREATE TABLE IF NOT EXISTS creations(
  owner uuid, request_id uuid, body jsonb NOT NULL, campaign uuid NOT NULL UNIQUE,
  PRIMARY KEY(owner,request_id),
  FOREIGN KEY(campaign) REFERENCES campaigns(id) DEFERRABLE INITIALLY DEFERRED);
+
+-- PR #4: no prompts, credentials, URLs or generated text.
+CREATE TABLE IF NOT EXISTS ai_attempts (
+    id uuid PRIMARY KEY,
+    owner uuid NOT NULL,
+    revision uuid NOT NULL,
+    operation text NOT NULL CHECK (operation IN ('connect','generate')),
+    role text NOT NULL,
+    mode text NOT NULL,
+    model text NOT NULL,
+    status text NOT NULL DEFAULT 'running',
+    started timestamptz NOT NULL DEFAULT clock_timestamp(),
+    expires timestamptz NOT NULL,
+    latency_ms bigint,
+    input_tokens bigint,
+    output_tokens bigint
+);
+CREATE INDEX IF NOT EXISTS ai_session ON ai_attempts(owner,started DESC);
+CREATE INDEX IF NOT EXISTS ai_quota ON ai_attempts(started)
+ WHERE operation='generate' AND mode<>'mock';
+CREATE INDEX IF NOT EXISTS ai_running ON ai_attempts(expires) WHERE status='running';

@@ -9,6 +9,17 @@ services:
     build: .
     environment:
       DATABASE_URL: postgres://taverna:${DB_PASSWORD:?Configure DB_PASSWORD em .env}@db/taverna
+      AI_MODE: ${AI_MODE:-mock}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      GM_MODEL: ${GM_MODEL:-}
+      NPC_MODEL: ${NPC_MODEL:-}
+      SUMMARY_MODEL: ${SUMMARY_MODEL:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-120}
+      AI_MAX_RETRIES: ${AI_MAX_RETRIES:-0}
+      AI_DAILY_TEST_LIMIT: ${AI_DAILY_TEST_LIMIT:-10}
+    networks: [default, inference]
     depends_on:
       db:
         condition: service_healthy
@@ -23,5 +34,17 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [local]
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_HOST: "0.0.0.0:11434"
+    networks: [inference]
+    volumes: ["weights:/root/.ollama"]
+networks:
+  inference:
+    internal: true
 volumes:
+  weights:
   campaigns:

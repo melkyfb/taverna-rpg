@@ -124,6 +124,7 @@ async fn status(State(pool): State<PgPool>, h: HeaderMap, Path((c, id)): Path<(I
     let s=query_scalar("select status from requests r join campaigns m on m.id=r.c where r.c=$1 and r.id=$2 and owner=$3").bind(c).bind(id).bind(owner(&h)?).fetch_optional(&pool).await.map_err(db)?.ok_or(S::NOT_FOUND)?;
     Ok(receipt(id, s))
 }
+mod ai;
 mod campaigns;
 mod commands;
 mod worker;
@@ -148,6 +149,7 @@ async fn main() {
         }
     });
     let app = Router::new()
+        .merge(ai::routes())
         .route("/api/health", get(|| async { Json(json!({"ready":true})) }))
         .route(
             "/api/campaigns",
