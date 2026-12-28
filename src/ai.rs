@@ -7,6 +7,7 @@ mod retrieval;
 mod scene;
 mod story;
 mod turn;
+mod world;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]

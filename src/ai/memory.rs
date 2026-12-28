@@ -14,6 +14,39 @@ pub fn present(g: &Value) -> Option<Value> {
     let i = g["present"].as_u64()? as usize;
     (candidate(g) == Some(i)).then(|| person(g, i))
 }
+pub fn present_all(g: &Value) -> Vec<Value> {
+    if present(g).is_none() {
+        return vec![];
+    }
+    residents(g, &g["at"]).map(|i| person(g, i)).collect()
+}
+fn residents<'a>(g: &'a Value, at: &'a Value) -> impl Iterator<Item = usize> + 'a {
+    g["book"][4]["cast"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(move |(_, n)| n["place"] == *at)
+        .map(|(id, _)| id)
+}
+
+// Older turns store a single witness, or null when alone.
+fn witnesses(g: &Value) -> Value {
+    let Some(i) = g["present"].as_u64() else {
+        return Value::Null;
+    };
+    let at = &g["book"][4]["cast"][i as usize]["place"];
+    let ids: Vec<_> = residents(g, at).collect();
+    if ids.len() > 1 { json!(ids) } else { json!(i) }
+}
+fn observers(v: &Value) -> impl Iterator<Item = i64> + '_ {
+    v.as_i64()
+        .into_iter()
+        .chain(v.as_array().into_iter().flatten().filter_map(Value::as_i64))
+}
+pub(super) fn heard(x: &Value, i: usize) -> bool {
+    x["target"] == i && observers(&x["before"]).any(|id| id == i as i64)
+}
 pub fn legacy(g: &Value) -> bool {
     g.get("present").is_none() && g["phase"] == "ready"
 }
@@ -29,11 +62,11 @@ pub fn known(g: &Value) -> Option<Value> {
 pub fn record(g: &mut Value, turn: &mut Value) {
     let opening = g["turns"].as_array().unwrap().is_empty();
     let moved = g["effect"]["from"].is_string() && g["effect"]["from"] != turn["place"];
-    turn["before"] = g["present"].clone();
+    turn["before"] = witnesses(g);
     if opening || moved {
         g["present"] = json!(candidate(g));
     }
-    turn["after"] = g["present"].clone();
+    turn["after"] = witnesses(g);
     turn["from"] = g["effect"]["from"].clone();
     turn["target"] = g["target"].clone();
 }
@@ -101,7 +134,7 @@ impl Game {
                         place,
                         body: x["text"].as_str().unwrap(),
                     });
-                    if x["target"] == i && x["before"] == i {
+                    if heard(x, i) {
                         rows.push(Fragment {
                             audience: i as i32,
                             slot: "action",
@@ -118,7 +151,7 @@ impl Game {
                     ("before", from, "O protagonista saiu."),
                     ("after", place, "O protagonista chegou."),
                 ] {
-                    if let Some(i) = x[slot].as_i64() {
+                    for i in observers(&x[slot]) {
                         rows.push(Fragment {
                             audience: i as i32,
                             slot,

@@ -38,6 +38,7 @@ pub fn sync(g: &mut Value) {
     if g["journal"].is_null() {
         return;
     }
+    let people = memory::present_all(g);
     let mut quests = g["journal"]["quests"].take();
     for (i, q) in g["book"][2].as_array().unwrap().iter().enumerate() {
         let clues: Vec<_> = g["found"]
@@ -64,7 +65,7 @@ pub fn sync(g: &mut Value) {
  rows.push(json!({"id":i,"name":q["task"],"state":"offered","reward":q["gold"],"item":format!("Anotação · {}",q["task"].as_str().unwrap()),"origin":clues[0]["turn"],"owner":"Protagonista"}));rows.len()-1});
         let row = &mut rows[pos];
         row["clues"] = json!(clues);
-        row["here"] = json!(g["present"] == q["npc"] && g["at"] == q["place"]);
+        row["here"] = json!(people.iter().any(|p| p["id"] == q["npc"]) && g["at"] == q["place"]);
     }
     g["journal"]["quests"] = quests;
     let n = index(g);
@@ -158,6 +159,27 @@ pub fn command(
     }
     if armed(g) && pending.is_null() && !matches!(kind, "intervene" | "yield" | "shelter") {
         return Err(BAD);
+    }
+    if kind == "travel" {
+        let to = id.ok_or(BAD)?;
+        if !world::public(g)["exits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == to && e["name"].is_string())
+        {
+            return Err(BAD);
+        }
+        let from = turn::place(g);
+        world::travel(g, to)?;
+        let place = turn::place(g);
+        g["effect"] = json!({"from":from,"place":place});
+        g["action"] = json!(format!("Ir para {}", place.as_str().unwrap()));
+        g["proposal"] =
+            json!({"kind":"move","text":format!("Você chegou a {}.",place.as_str().unwrap())});
+        turn::finish(g);
+        sync(g);
+        return Ok(Some(false));
     }
     let msg = match kind {
         "decline" | "accept" | "pay" => {

@@ -1196,3 +1196,80 @@ async fn schema_refusal_uses_next_authorized_attempt() {
     assert!(cfg.dossier(prompt(), 3, &activity).await.is_ok());
     assert_eq!(hits.load(Ordering::SeqCst), 3);
 }
+
+fn bakery() -> (Value, usize) {
+    let mut g = json!({"book":story::sample(false),"turns":[{"place":"Farol"}],"at":0,"phase":"ready","present":0,"found":[],"action":"Procuro uma padaria"});
+    progress::init(&mut g, &json!(1));
+    let id = g["book"][4]["places"].as_array().unwrap().len();
+    let p = world::catalog(&g).unwrap();
+    world::expand(&mut g, &p).unwrap();
+    (g, id)
+}
+
+#[test]
+fn bakery_presence_and_private_talk() {
+    let (mut g, id) = bakery();
+    assert!(progress::command(&mut g, "travel", Some(1), "").is_err());
+    assert_eq!(
+        progress::command(&mut g, "travel", Some(id), "").unwrap(),
+        Some(false)
+    );
+    let residents = memory::present_all(&g);
+    assert_eq!(residents.len(), 2);
+    assert_eq!(residents[1]["name"], "Davi");
+    let mut alone = g.clone();
+    alone["present"] = Value::Null;
+    assert!(memory::present_all(&alone).is_empty());
+    alone.as_object_mut().unwrap().remove("present");
+    assert!(memory::legacy(&alone));
+    assert!(memory::present_all(&alone).is_empty());
+    g["target"] = json!(0);
+    g["action"] = json!("Um segredo");
+    let reply = turn::mock(&g);
+    assert!(turn::accept(&mut g, reply, &Value::Null).is_err());
+    g["target"] = residents[1]["id"].clone();
+    let reply = turn::mock(&g);
+    turn::accept(&mut g, reply, &Value::Null).unwrap();
+    assert_eq!(g["turns"][2]["speaker"], "Davi");
+    for (i, person) in residents.iter().enumerate() {
+        assert_eq!(
+            memory::heard(&g["turns"][2], person["id"].as_u64().unwrap() as usize),
+            i == 1
+        );
+    }
+    assert_eq!(memory::present(&g).unwrap(), residents[0]);
+    progress::command(&mut g, "travel", Some(0), "").unwrap();
+    assert_eq!(g["at"], 0);
+    let both = json!([residents[0]["id"], residents[1]["id"]]);
+    assert_eq!(g["turns"][1]["after"], both);
+    assert_eq!(g["turns"][3]["before"], both);
+    progress::command(&mut g, "travel", Some(id), "").unwrap();
+    assert_eq!(memory::present_all(&g), residents);
+}
+
+#[test]
+fn bakery_optional_quest_paid_once() {
+    let (mut g, id) = bakery();
+    let q = g["book"][2].as_array().unwrap().len() - 1;
+    let n = g["book"][3].as_array().unwrap().len();
+    g["found"] = json!([n - 2, n - 1]);
+    for i in n - 2..n {
+        let hint = g["book"][3][i]["hint"].clone();
+        g["turns"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"clue":hint}));
+    }
+    progress::command(&mut g, "travel", Some(id), "").unwrap();
+    for k in ["decline", "accept", "solve"] {
+        progress::command(&mut g, k, Some(q), "Entrego a farinha").unwrap();
+    }
+    let reply = turn::mock(&g);
+    turn::accept(&mut g, reply, &Value::Null).unwrap();
+    progress::command(&mut g, "approve", None, "").unwrap();
+    progress::command(&mut g, "pay", Some(q), "").unwrap();
+    assert!(progress::command(&mut g, "pay", Some(q), "").is_err());
+    assert_eq!(g["journal"]["gold"], 11);
+    progress::command(&mut g, "quit", None, "").unwrap();
+    assert!(progress::command(&mut g, "travel", Some(0), "").is_err());
+}

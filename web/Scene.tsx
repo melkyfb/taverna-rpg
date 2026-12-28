@@ -13,11 +13,17 @@ export type Turn = {
   clue?: string;
   options: string[];
 };
-type Person = { id: number; name: string };
+type Named = { id: number; name: string };
 type State = {
   journal?: Book;
-  present?: Person;
-  candidate?: Person;
+  present?: Named;
+  people?: Named[];
+  world?: {
+    at: number;
+    places: Named[];
+    exits: { id: number; name: string | null }[];
+  };
+  candidate?: Named;
   legacy: boolean;
   npcModel: string;
   vectors: {
@@ -84,7 +90,11 @@ export function Scene({
   const path = "/" + id + "/scene";
   const [s, set] = useState<State>();
   const [review, ask] = useState(false);
-  const [talk, address] = useState(false);
+  const [recipient, address] = useState<{
+    target: number;
+    seq: number;
+    campaign: string;
+  }>();
   const [check, question] = useState(false);
   const [embed, opt] = useState(embeddingConsent.get(id));
   const [text, write] = useState("");
@@ -142,7 +152,7 @@ export function Scene({
           solution ?? (kind === "act" || kind === "talk" ? text.trim() : ""),
       });
       write("");
-      address(false);
+      address(undefined);
       question(false);
       pick("");
       set(next);
@@ -162,7 +172,7 @@ export function Scene({
         <button
           onClick={() => {
             warn("");
-            address(false);
+            address(undefined);
             question(false);
             pick("");
             write("");
@@ -178,6 +188,19 @@ export function Scene({
   const phase = s.phase,
     turn = s.turns.at(-1),
     approved = consent.get(id) === s.revision;
+  const people = s.people ?? (s.present ? [s.present] : []);
+  const talk =
+    recipient?.campaign === id && recipient.seq === s.seq
+      ? people.find((person) => person.id === recipient.target)
+      : undefined;
+  const world = s.world;
+  const canTravel =
+    approved &&
+    phase === "ready" &&
+    !s.legacy &&
+    !s.journal?.pending &&
+    !s.journal?.armed &&
+    !s.journal?.ending;
   const first = phase === "idle",
     mock = s.mode === "mock";
   return (
@@ -191,12 +214,57 @@ export function Scene({
         </details>
       )}
       {turn && <SceneTurn turn={turn} />}
-      {s.present && (
+      {people.length > 0 && (
         <p>
-          <small>Em cena · {s.present.name}</small>
+          <small>
+            Em cena · {people.map((person) => person.name).join(" e ")}
+          </small>
         </p>
       )}
       <fieldset disabled={busy}>
+        {world && !first && world.places.length > 0 && (
+          <section className="routes" aria-label="Mapa da aventura">
+            <details>
+              <summary>Lugares descobertos · {world.places.length}</summary>
+              <ul>
+                {world.places.map((place) => (
+                  <li
+                    key={place.id}
+                    aria-current={
+                      place.id === world.at ? "location" : undefined
+                    }
+                  >
+                    {place.name}
+                    {place.id === world.at && " · Você está aqui"}
+                  </li>
+                ))}
+              </ul>
+            </details>
+            {world.exits.length > 0 && (
+              <>
+                <small>Saídas daqui</small>
+                <div className="choices">
+                  {world.exits.map((exit) =>
+                    canTravel && exit.name ? (
+                      <button
+                        key={exit.id}
+                        className="reset"
+                        onClick={() => send("travel", exit.id)}
+                      >
+                        Ir para {exit.name}
+                      </button>
+                    ) : (
+                      <span key={exit.id}>
+                        {exit.name ??
+                          "Caminho desconhecido · experimente caminhar"}
+                      </span>
+                    ),
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        )}
         {s.journal && (
           <Journal
             key={s.seq}
@@ -294,39 +362,48 @@ export function Scene({
           turn ? (
           <>
             <h3>{talk ? "O que você diz?" : "O que você faz?"}</h3>
-            <button
-              className="reset"
-              aria-pressed={!talk}
-              onClick={() => {
-                address(false);
-                question(false);
-              }}
-            >
-              Agir
-            </button>
-            {s.present && (
+            <div className="choices speakers">
               <button
                 className="reset"
-                aria-pressed={talk}
+                aria-pressed={!talk}
                 onClick={() => {
-                  address(true);
+                  address(undefined);
                   question(false);
-                  input.current?.focus();
                 }}
               >
-                Falar com {s.present.name}
+                Agir
               </button>
-            )}
+              {people.map((person) => (
+                <button
+                  key={person.id}
+                  className="reset"
+                  aria-pressed={talk?.id === person.id}
+                  onClick={() => {
+                    address({ target: person.id, seq: s.seq, campaign: id });
+                    question(false);
+                    input.current?.focus();
+                  }}
+                >
+                  Falar com {person.name}
+                </button>
+              ))}
+            </div>
             <div className="choices">
               {turn.options
-                .filter((o) => !talk && (o !== "Conversar" || !!s.present))
+                .filter(
+                  (o) => !talk && (o !== "Conversar" || people.length === 1),
+                )
                 .map((o) => (
                   <button
                     key={o}
                     className="reset"
                     aria-pressed={choice === o}
                     onClick={() => {
-                      address(o === "Conversar");
+                      address(
+                        o === "Conversar"
+                          ? { target: people[0].id, seq: s.seq, campaign: id }
+                          : undefined,
+                      );
                       question(false);
                       write(o);
                       pick(o);
@@ -340,10 +417,10 @@ export function Scene({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!text.trim()) return;
+                if (!text.trim() || (recipient && !talk)) return;
                 if (
                   !talk &&
-                  s.present &&
+                  people.length > 0 &&
                   !check &&
                   /^(eu )?(digo|falo|pergunto|conversar|perguntar|falar|conto|contar|["“])/i.test(
                     text.trim(),
@@ -352,10 +429,7 @@ export function Scene({
                   question(true);
                   return;
                 }
-                void send(
-                  talk ? "talk" : "act",
-                  talk ? s.present?.id : undefined,
-                );
+                void send(talk ? "talk" : "act", talk?.id);
               }}
             >
               <textarea
@@ -371,14 +445,17 @@ export function Scene({
                   pick("");
                 }}
               />
-              <button disabled={!text.trim()}>
+              <button disabled={!text.trim() || (!!recipient && !talk)}>
                 {check ? "Enviar como ação" : "OK"}
               </button>
             </form>
             {check && (
               <p role="alert">
-                Parece uma fala. Selecione Falar com {s.present?.name} para
-                enviar ao personagem ou confirme como ação do Mestre.
+                Parece uma fala. Selecione{" "}
+                {people.length === 1
+                  ? "Falar com " + people[0].name
+                  : "um personagem"}{" "}
+                para enviar ao personagem ou confirme como ação do Mestre.
               </p>
             )}
           </>
