@@ -1,3 +1,4 @@
+mod chunks;
 mod dossier;
 mod memory;
 mod progress;

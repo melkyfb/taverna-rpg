@@ -13,6 +13,14 @@ type Status = {
   batch?: string;
   action: string;
   done: number;
+  piece: number;
+  pieces: number;
+  calls: number;
+  retries: number;
+  retry: number;
+  wait: number;
+  incremental: boolean;
+  auto: boolean;
   remaining: number | null;
   cap: number;
   repair?: number;
@@ -29,6 +37,10 @@ type Secret = {
   child: boolean;
 };
 const reasons: Record<string, string> = {
+  stopped: "Geração pausada. As partes validadas foram salvas.",
+  manual: "Parte salva. Retome para gerar a próxima.",
+  truncated: "A resposta atingiu o limite de saída. Confira DOSSIE_MAX_TOKENS.",
+  split: "Resposta cortada. O pedido foi dividido em partes menores.",
   quota_restored: "A geração está liberada novamente. Retome para continuar.",
   quota: "Cota diária esgotada. Retome após 00h UTC.",
   interrupted: "Preparação interrompida.",
@@ -108,7 +120,7 @@ export function Dossier({
             revision: s.revision,
             version,
             batch: s.batch,
-            action: s.action,
+            action: action === "stop" ? action : s.action,
             id: crypto.randomUUID(),
           }),
         );
@@ -128,12 +140,12 @@ export function Dossier({
     }
   }
   const mock = s?.mode === "mock";
-  const count = 5 - (s?.action === "restart" ? 0 : (s?.repair ?? s?.done ?? 0));
+
   const button =
     s?.action === "restart"
       ? "Reiniciar rascunho"
       : s?.action === "repair"
-        ? "Corrigir a partir da etapa " + (6 - count)
+        ? "Corrigir a partir da etapa " + ((s.repair ?? 0) + 1)
         : s?.action === "resume"
           ? "Retomar"
           : "Preparar aventura";
@@ -247,19 +259,40 @@ export function Dossier({
                 <div role="status">
                   <p>
                     Etapa {Math.min(6, s.done + 1)} de 6 ·{" "}
-                    {s.failure
-                      ? reasons[s.failure] || "Falha no provedor."
-                      : "Preparando a aventura…"}
+                    {s.state === "running" && s.wait > 0
+                      ? `Nova tentativa ${s.retry} de ${s.retries} em ${s.wait} s.`
+                      : s.failure
+                        ? reasons[s.failure] || "Falha no provedor."
+                        : "Preparando a aventura…"}
                   </p>
                   {s.failure === "timeout" && s.action === "resume" && (
                     <p>
                       Ao retomar, a Taverna aguardará até {s.timeout} s por
-                      etapa. As etapas válidas serão mantidas. Se persistir,
+                      chamada. As partes válidas serão mantidas. Se persistir,
                       confira o modelo no painel de IA. Trocar de modelo exige
                       reiniciar o rascunho.
                     </p>
                   )}
-                  <progress value={s.done} max="6" />
+                  {s.incremental && s.pieces > 0 && (
+                    <p>
+                      Partes salvas nesta etapa · {s.piece} de {s.pieces}
+                    </p>
+                  )}
+                  <progress
+                    value={s.done + (s.pieces ? s.piece / s.pieces : 0)}
+                    max="6"
+                  />
+                  {s.state === "running" && !mock && (
+                    <>
+                      <button disabled={busy} onClick={() => send("stop")}>
+                        Pausar geração
+                      </button>
+                      <p>
+                        Ao pausar, a resposta em andamento será descartada e
+                        poderá ser cobrada.
+                      </p>
+                    </>
+                  )}
                 </div>
               )}
               {s.action === "restart" && (
@@ -296,9 +329,11 @@ export function Dossier({
                     <p>
                       {mock
                         ? "Simulação local com dados de teste. Nenhuma chamada de rede."
-                        : "Até " +
-                          count +
-                          " chamadas de até " +
+                        : "Previsão de " +
+                          s.calls +
+                          (s.calls === 1
+                            ? " chamada de até "
+                            : " chamadas de até ") +
                           s.timeout +
                           " s e " +
                           s.cap +
@@ -309,6 +344,17 @@ export function Dossier({
                               s.remaining +
                               " tentativas hoje (UTC).")}
                     </p>
+                    {!mock && (
+                      <p>
+                        {s.auto
+                          ? `Até ${s.retries} novas tentativas por sequência de falhas. `
+                          : "A geração pausa após cada chamada. "}
+                        {s.incremental &&
+                          !s.child &&
+                          "Respostas cortadas podem exigir mais chamadas. "}
+                        Cada chamada pode gerar cobrança.
+                      </p>
+                    )}
                     {!mock && !s.child && (
                       <p>
                         Serão enviados os dados da campanha, participantes,

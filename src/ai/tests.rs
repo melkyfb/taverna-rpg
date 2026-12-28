@@ -869,3 +869,154 @@ async fn payment_replay() {
         .await
         .unwrap();
 }
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn incremental_recovery() {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap();
+    let db = PgPool::connect(&url).await.unwrap();
+    let schema = format!("test_{}", Id::new_v4().simple());
+    query(&format!("create schema {schema}"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let opt = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", &schema)]);
+    let p = PgPool::connect_with(opt).await.unwrap();
+    sqlx::raw_sql(include_str!("../../schema.sql"))
+        .execute(&p)
+        .await
+        .unwrap();
+    let who = Id::new_v4();
+    let c = Id::new_v4();
+    let actor = Id::new_v4();
+    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
+        .bind(c)
+        .bind(who)
+        .bind(json!({"participants":[],"audience":"adulto"}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into actors(c,id) values($1,$2)")
+        .bind(c)
+        .bind(actor)
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into sheets values($1,$2,$3)")
+        .bind(c)
+        .bind(actor)
+        .bind(json!({"name":"Lua","skills":[],"role":"Guia","gold":99,"notes":"privado"}))
+        .execute(&p)
+        .await
+        .unwrap();
+    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns").execute(&p).await.unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let base=serve(Router::new().route("/chat/completions",post(move|Json(body):Json<Value>|{
+ let i=count.fetch_add(1,Ordering::SeqCst);
+ async move{
+ if i<4{return S::BAD_GATEWAY.into_response()}
+ let i=i-3;
+ let prompt=body["messages"][0]["content"].as_str().unwrap();
+ let template=prompt.lines().last().unwrap().strip_prefix("Formato: ").unwrap();
+ let v:Value=serde_json::from_str(template).unwrap();
+ if i==1{assert_eq!(v.as_object().unwrap().len(),4)}
+ if i==2||i==3{assert_eq!(v.as_object().unwrap().len(),2)}
+ if i==4{assert!(v.get("/0/goal").is_some())}
+ let reason=if i==1{"length"}else{"stop"};
+ Json(json!({"choices":[{"finish_reason":reason,"message":{"content":template}}],"usage":{"prompt_tokens":10,"completion_tokens":20}})).into_response()
+ }
+ }))).await;
+    let client = reqwest::Client::new();
+    let mut batch = Value::Null;
+    for phase in 0..4 {
+        let mut cfg = provider::fixture(&base);
+        cfg.incremental = true;
+        cfg.dossier_retries = if phase == 0 { 1 } else { 2 };
+        cfg.budget = if phase == 2 { 6 } else { -1 };
+        let revision = cfg.revision;
+        let api = serve(
+            dossier::routes()
+                .layer(Extension(Arc::new(cfg)))
+                .with_state(p.clone()),
+        )
+        .await;
+        let path = format!("{api}/api/campaigns/{c}/dossier");
+        let id = Id::new_v4();
+        let a = json!({"id":id,"version":1,"revision":revision,"confirmed":true,"batch":batch,"action":if phase==0{"start"}else{"resume"}});
+        batch = json!(id);
+        for _ in 0..2 {
+            assert_eq!(
+                client
+                    .post(&path)
+                    .header("x-session", who.to_string())
+                    .json(&a)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                S::OK
+            );
+        }
+        let mut state = Value::Null;
+        for _ in 0..500 {
+            state = client
+                .get(&path)
+                .header("x-session", who.to_string())
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert!(!state.to_string().contains("Farol"));
+            if phase == 1 && state["state"] == "running" && state["retry"] == 1 {
+                let stop = json!({"id":Id::new_v4(),"version":1,"revision":revision,"confirmed":true,"batch":batch,"action":"stop"});
+                state = client
+                    .post(&path)
+                    .header("x-session", who.to_string())
+                    .json(&stop)
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                break;
+            }
+            if state["state"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if phase == 0 {
+            assert_eq!(state["state"], "paused");
+            assert_eq!(state["failure"], "gateway");
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        } else if phase == 1 {
+            assert_eq!(state["failure"], "stopped");
+            tokio::time::sleep(Duration::from_millis(2150)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+        } else if phase == 2 {
+            assert_eq!(state["failure"], "quota", "{state}");
+            assert_eq!(state["piece"], 1);
+            assert_eq!(state["pieces"], 2);
+        } else {
+            assert_eq!(state["state"], "ready", "{state}");
+            assert_eq!(calls.load(Ordering::SeqCst), 19);
+            let parts: Value = query_scalar("select parts from dossiers where c=$1")
+                .bind(c)
+                .fetch_one(&p)
+                .await
+                .unwrap();
+            assert_eq!(parts, story::sample(false));
+        }
+    }
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}

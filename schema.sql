@@ -128,3 +128,8 @@ DO $$ BEGIN
 EXCEPTION WHEN OTHERS THEN
  RAISE NOTICE 'Busca textual disponível sem vector';
 END $$;
+
+-- Only validated fragments and pending field names, never raw responses.
+ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS fragments jsonb;
+ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS retry_count integer NOT NULL DEFAULT 0;
+ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS retry_at timestamptz;

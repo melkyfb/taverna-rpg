@@ -17,7 +17,7 @@ pub fn sample(child: bool) -> Value {
     ])
 }
 // Each alternative has the same references, so combinations remain valid.
-fn alternative(i: usize) -> Value {
+pub(super) fn alternative(i: usize) -> Value {
     let mut a = sample(true)[i].take();
     match i {
         0 => {
@@ -84,7 +84,7 @@ pub fn prompt(input: &Value, parts: &[Value]) -> String {
         i + 1
     )
 }
-fn shape(v: &Value, t: &Value) -> bool {
+pub(super) fn shape(v: &Value, t: &Value) -> bool {
     match t {
         Value::String(s) if !matches!(s.as_str(), "hidden" | "guide" | "ally") => {
             v.as_str().is_some_and(|s| {

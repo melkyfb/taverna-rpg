@@ -15,6 +15,9 @@ pub struct Config {
     pub limit: i32,
     pub budget: i32,
     pub cap: u64,
+    pub incremental: bool,
+    pub auto_continue: bool,
+    pub dossier_retries: u32,
     pub scene_cap: u64,
     pub embedding: String,
     pub embed_limit: i64,
@@ -35,6 +38,7 @@ enum Adapter {
 }
 #[derive(Default)]
 pub struct Answer {
+    pub truncated: bool,
     pub text: Option<String>,
     pub input: Option<i64>,
     pub output: Option<i64>,
@@ -51,6 +55,9 @@ impl Config {
             limit: 0,
             budget: 10,
             cap: 2048,
+            incremental: false,
+            auto_continue: true,
+            dossier_retries: 0,
             scene_cap: 1024,
             scene_budget: 50,
             embedding: String::new(),
@@ -92,6 +99,17 @@ impl Config {
         } else {
             number("DOSSIE_DAILY_LIMIT", 10, 0, 1000000)? as i32
         };
+        self.incremental = match get("DOSSIE_GENERATION_MODE").trim() {
+            "" | "classic" => false,
+            "incremental" => true,
+            _ => return Err("DOSSIE_GENERATION_MODE"),
+        };
+        self.auto_continue = match get("DOSSIE_AUTO_CONTINUE").trim() {
+            "" | "true" => true,
+            "false" => false,
+            _ => return Err("DOSSIE_AUTO_CONTINUE"),
+        };
+        self.dossier_retries = number("DOSSIE_MAX_RETRIES", 0, 0, 5)? as u32;
         self.cap = number("DOSSIE_MAX_TOKENS", 2048, 1, 16384)?;
         self.scene_cap = number("MESA_MAX_TOKENS", 1024, 1, 16384)?;
         self.embed_limit = number("EMBEDDING_DAILY_LIMIT", 50, 0, 1_000_000).unwrap_or(0) as i64;
@@ -300,6 +318,10 @@ impl Adapter {
             .filter(|s| !s.is_empty() && (key.is_empty() || !s.contains(key)) && !s.contains(base));
         // A provider may count reasoning tokens without producing visible text.
         Ok(Answer {
+            truncated: matches!(
+                data["choices"][0]["finish_reason"].as_str(),
+                Some("length" | "max_tokens")
+            ),
             text: text.map(|s| {
                 if prompt == PROMPT {
                     s.chars().take(512).collect()
