@@ -1,13 +1,15 @@
 use super::*;
-type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+pub(super) type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 const BAD: S = S::CONFLICT;
-fn private(_: sqlx::Error) -> S {
+pub(super) fn private(_: sqlx::Error) -> S {
     S::INTERNAL_SERVER_ERROR
 }
 const USED: &str =
     "select count(*) from scene_usage where started>=date_trunc('day',clock_timestamp(),'UTC')";
 pub fn routes() -> Router<PgPool> {
-    Router::new().route("/api/campaigns/{c}/scene", get(read).post(send))
+    Router::new()
+        .route("/api/campaigns/{c}/scene/memory", post(memory::inspect))
+        .route("/api/campaigns/{c}/scene", get(read).post(send))
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,17 +21,21 @@ struct Cmd {
     kind: String,
     text: String,
     confirmed: bool,
+    #[serde(default)]
+    target: Option<usize>,
+    #[serde(default)]
+    embed: bool,
 }
-struct Game {
-    c: Id,
-    mock: bool,
-    seq: i64,
-    g: Value,
-    sheet: Value,
-    config: Value,
+pub(super) struct Game {
+    pub(super) c: Id,
+    pub(super) mock: bool,
+    pub(super) seq: i64,
+    pub(super) g: Value,
+    pub(super) sheet: Value,
+    pub(super) config: Value,
 }
 impl Game {
-    async fn load(t: &mut Tx<'_>, c: Id, cfg: &Config) -> Result<Self, S> {
+    pub(super) async fn load(t: &mut Tx<'_>, c: Id, cfg: &Config) -> Result<Self, S> {
         let mock = cfg.mode == "mock";
         let (book,serial,sheet,config):(Value,i64,Value,Value)=query_as("select d.parts,d.serial,s.body,m.config from campaigns m join sheets s on s.c=m.id join dossiers d on d.c=m.id where m.id=$1 and d.mock=$2 and d.state=$3 and not ($2 and exists(select 1 from dossiers where c=$1 and state='ready'))").bind(c).bind(mock).bind(if mock{"preview"}else{"ready"}).fetch_optional(&mut **t).await.map_err(private)?.ok_or(BAD)?;
         let row:Option<(i64,Value,bool)>=query_as("select seq,game,coalesce(expires<=clock_timestamp() or revision<>$3,false) from scenes where c=$1 and mock=$2 for update").bind(c).bind(mock).bind(cfg.revision).fetch_optional(&mut **t).await.map_err(private)?;
@@ -45,14 +51,16 @@ impl Game {
                 .await
                 .map_err(private)?;
         }
-        Ok(Self {
+        let game = Self {
             c,
             mock,
             seq,
             g,
             sheet,
             config,
-        })
+        };
+        game.index(t).await?;
+        Ok(game)
     }
     async fn save(
         &mut self,
@@ -80,7 +88,10 @@ impl Game {
                 .map_err(private)?;
         }
         query("insert into scenes(c,mock,seq,game,token,expires,revision) values($1,$2,$3,$4,$5,clock_timestamp()+make_interval(secs=>$6),$7) on conflict(c,mock) do update set seq=$3,game=$4,token=$5,expires=excluded.expires,revision=$7")
- .bind(self.c).bind(self.mock).bind(self.seq).bind(&self.g).bind(token).bind(cfg.timeout as f64+5.).bind(cfg.revision).execute(&mut **t).await.map_err(private)?;
+ .bind(self.c).bind(self.mock).bind(self.seq).bind(&self.g).bind(token).bind(cfg.timeout as f64+10.).bind(cfg.revision).execute(&mut **t).await.map_err(private)?;
+        if publish {
+            self.index(t).await?
+        }
         Ok(())
     }
     async fn public(&self, t: &mut Tx<'_>, cfg: &Config, v: i64) -> Reply {
@@ -92,14 +103,35 @@ impl Game {
         let usage:Value=query_scalar("select jsonb_build_object('tokens',coalesce(sum(coalesce(input,0)::numeric+coalesce(output,0)),0),'partial',count(*) filter(where input is null or output is null)>0) from scene_usage where c=$1").bind(self.c).fetch_one(&mut **t).await.map_err(private)?;
         let started = !g["turns"].as_array().unwrap().is_empty();
         let revealed = !g["roll"].is_null() && g["phase"] != "hidden";
+        let vectors = retrieval::status(t, cfg, g).await?;
         Ok(Json(
-            json!({"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":g["turns"],"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
+            json!({"vectors":vectors,"npcModel":cfg.models[1],"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":g["turns"],"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
         ))
     }
     fn transition(&mut self, a: &Cmd) -> Result<bool, S> {
         let g = &mut self.g;
+        if memory::legacy(g) {
+            if a.kind != "presence" {
+                return Err(BAD);
+            }
+            if let Some(i) = a.target
+                && memory::known(g).is_none_or(|v| v["id"] != i)
+            {
+                return Err(BAD);
+            }
+            g["present"] = json!(a.target);
+            return Ok(false);
+        }
         match (g["phase"].as_str().unwrap(), a.kind.as_str()) {
             ("idle", "open") => g["action"] = json!(""),
+            ("ready", "talk") if !a.text.trim().is_empty() && a.text.chars().count() <= 2000 => {
+                let target = a.target.ok_or(BAD)?;
+                if memory::present(g).is_none_or(|v| v["id"] != target) {
+                    return Err(BAD);
+                }
+                g["action"] = json!(a.text.trim());
+                g["target"] = json!(target)
+            }
             ("ready", "act") if !a.text.trim().is_empty() && a.text.chars().count() <= 2000 => {
                 g["action"] = json!(a.text.trim())
             }
@@ -173,7 +205,7 @@ async fn send(
         || a.seq != game.seq
         || a.revision != cfg.revision
         || cfg.error.is_some()
-        || a.kind != "act" && !a.text.is_empty()
+        || !matches!(a.kind.as_str(), "act" | "talk") && !a.text.is_empty()
     {
         return Err(BAD);
     }
@@ -219,24 +251,37 @@ async fn send(
     t.commit().await.map_err(private)?;
     if run {
         tokio::spawn(async move {
-            let _ = resolve(p, who, game, token, cfg).await;
+            let _ = resolve(p, who, game, token, cfg, a.embed).await;
         });
     }
     Ok(out)
 }
-async fn resolve(p: PgPool, who: Id, mut game: Game, token: Id, cfg: Provider) -> Result<(), S> {
+async fn resolve(
+    p: PgPool,
+    who: Id,
+    mut game: Game,
+    token: Id,
+    cfg: Provider,
+    embed: bool,
+) -> Result<(), S> {
     let mut usage = (None, None);
     let response = if game.mock {
         Ok(turn::mock(&game.g))
     } else {
-        cfg.narrate(&turn::prompt(&game.g, &game.config, &game.sheet))
-            .await
-            .and_then(|a| {
-                usage = (a.input, a.output);
-                a.text
-                    .and_then(|x| serde_json::from_str(&x).ok())
-                    .ok_or("malformed")
-            })
+        let (recall, mode) = retrieval::recall(&p, &game, &cfg, embed, token).await;
+        game.g["retrieval"] = json!(mode);
+        let talk = game.g["target"].is_number();
+        let prompt = if talk {
+            memory::dialogue(&game.g, &recall)
+        } else {
+            turn::prompt(&game.g, &game.config, &game.sheet, &recall)
+        };
+        cfg.narrate(&prompt, talk).await.and_then(|a| {
+            usage = (a.input, a.output);
+            a.text
+                .and_then(|x| serde_json::from_str(&x).ok())
+                .ok_or("malformed")
+        })
     };
     if let Err(reason) = response.and_then(|r| turn::accept(&mut game.g, r, &game.sheet)) {
         game.g["phase"] = json!("paused");

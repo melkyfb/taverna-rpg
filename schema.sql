@@ -101,3 +101,30 @@ CREATE TABLE IF NOT EXISTS scene_usage(
  input bigint,output bigint
 );
 CREATE INDEX IF NOT EXISTS scene_day ON scene_usage(started);
+
+-- Memory is a projection of committed turns. Audience -1 belongs to the GM.
+CREATE TABLE IF NOT EXISTS memories(
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ c uuid NOT NULL,mock boolean NOT NULL,serial bigint NOT NULL,
+ audience int NOT NULL,turn int NOT NULL,slot text NOT NULL,
+ author text NOT NULL,reason text NOT NULL,place text NOT NULL,body text NOT NULL,
+ document tsvector GENERATED ALWAYS AS (to_tsvector('portuguese'::regconfig,body)) STORED,
+ UNIQUE(c,mock,serial,audience,turn,slot),
+ FOREIGN KEY(c,mock) REFERENCES scenes
+);
+CREATE INDEX IF NOT EXISTS memory_search ON memories USING gin(document);
+CREATE TABLE IF NOT EXISTS memory_vectors(
+ source bigint REFERENCES memories ON DELETE CASCADE,provider bytea,embedding real[] NOT NULL,
+ PRIMARY KEY(source,provider)
+);
+CREATE TABLE IF NOT EXISTS embedding_usage(
+ id uuid PRIMARY KEY,c uuid REFERENCES campaigns,started timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS embedding_day ON embedding_usage(started);
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM pg_available_extensions WHERE name='vector' AND installed_version IS NULL) THEN
+   CREATE EXTENSION IF NOT EXISTS vector;
+ END IF;
+EXCEPTION WHEN OTHERS THEN
+ RAISE NOTICE 'Busca textual disponível sem vector';
+END $$;

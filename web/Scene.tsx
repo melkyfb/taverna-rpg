@@ -12,7 +12,18 @@ export type Turn = {
   clue?: string;
   options: string[];
 };
+type Person = { id: number; name: string };
 type State = {
+  present?: Person;
+  candidate?: Person;
+  legacy: boolean;
+  npcModel: string;
+  vectors: {
+    available: boolean;
+    model: string;
+    remaining: number;
+    last?: string;
+  };
   phase: string;
   clue?: string;
   note?: string;
@@ -34,6 +45,7 @@ type State = {
   failure: string;
   usage: { tokens: number; partial: boolean };
 };
+const embeddingConsent = new Map<string, string>();
 const consent = new Map<string, string>();
 export function SceneTurn({ turn: t }: { turn: Turn }) {
   return (
@@ -70,6 +82,9 @@ export function Scene({
   const path = "/" + id + "/scene";
   const [s, set] = useState<State>();
   const [review, ask] = useState(false);
+  const [talk, address] = useState(false);
+  const [check, question] = useState(false);
+  const [embed, opt] = useState(embeddingConsent.get(id));
   const [text, write] = useState("");
   const [choice, pick] = useState("");
   const [error, warn] = useState("");
@@ -107,21 +122,25 @@ export function Scene({
       else box.current?.focus({ preventScroll: true });
     }
   }, [s?.seq]);
-  async function send(kind: string) {
+  async function send(kind: string, target?: number) {
     if (!s || busy) return;
     lock(true);
     warn("");
     try {
       const next: State = await api(path, {
         kind,
+        target,
+        embed: s.vectors.available && embed === s.revision,
         id: crypto.randomUUID(),
         version: s.version,
         seq: s.seq,
         revision: s.revision,
         confirmed: true,
-        text: kind === "act" ? text.trim() : "",
+        text: kind === "act" || kind === "talk" ? text.trim() : "",
       });
       write("");
+      address(false);
+      question(false);
       pick("");
       set(next);
       again((x) => x + 1);
@@ -140,6 +159,10 @@ export function Scene({
         <button
           onClick={() => {
             warn("");
+            address(false);
+            question(false);
+            pick("");
+            write("");
             set(undefined);
             again((x) => x + 1);
           }}
@@ -165,19 +188,58 @@ export function Scene({
         </details>
       )}
       {turn && <SceneTurn turn={turn} />}
+      {s.present && (
+        <p>
+          <small>Em cena · {s.present.name}</small>
+        </p>
+      )}
       <fieldset disabled={busy}>
+        {s.vectors.available && (
+          <label className="optin">
+            <input
+              type="checkbox"
+              checked={embed === s.revision}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  embeddingConsent.set(id, s.revision);
+                  opt(s.revision);
+                } else {
+                  embeddingConsent.delete(id);
+                  opt(undefined);
+                }
+              }}
+            />
+            Ativar busca por significado nesta página com {s.vectors.model}.
+            Cada envio pode compartilhar a consulta e até oito trechos
+            autorizados com o provedor e gerar cobrança. Restam{" "}
+            {s.vectors.remaining} chamadas hoje (UTC).
+          </label>
+        )}
+        {!mock && (
+          <p className="memoryStatus">
+            {s.vectors.last === "hybrid"
+              ? "Última busca · textual e semântica"
+              : s.vectors.last === "unavailable"
+                ? "Memória indisponível"
+                : s.vectors.available &&
+                    embed === s.revision &&
+                    s.vectors.last === "text"
+                  ? "Busca textual · vetores indisponíveis nesta consulta"
+                  : "Busca textual"}
+          </p>
+        )}
         {!approved || first ? (
           first && !review ? (
             <button onClick={() => ask(true)}>Iniciar aventura</button>
           ) : (
             <>
               <h3>
-                {s.mode} · {s.model}
+                {s.mode} · Mestre {s.model} · NPC {s.npcModel}
               </h3>
               <p>
                 {mock
                   ? "Simulação isolada, sem chamadas de rede."
-                  : "Ao jogar, você envia dados da campanha, ficha relevante, cena, ação e até seis turnos ao modelo. Pode haver processamento por terceiros e cobrança por abertura, ação, resultado e retomada. Cada envio autoriza uma chamada de até " +
+                  : "O Mestre recebe dados da campanha, ficha relevante, cena, ação, até seis turnos e lembranças públicas. Um NPC recebe seu perfil, local, mensagem dirigida a ele e lembranças autorizadas. Pode haver processamento por terceiros e cobrança por abertura, ação, resultado e retomada. Cada envio autoriza uma geração de até " +
                     s.cap +
                     " tokens de saída. A autorização termina ao recarregar."}
               </p>
@@ -202,29 +264,84 @@ export function Scene({
               )}
             </>
           )
+        ) : s.legacy ? (
+          <>
+            <p>
+              Esta cena antiga não registrou testemunhas. Confirme quem está
+              presente a partir de agora.
+            </p>
+            {s.candidate && (
+              <button onClick={() => send("presence", s.candidate?.id)}>
+                Confirmar presença de {s.candidate.name}
+              </button>
+            )}
+            <button onClick={() => send("presence")}>Continuar a sós</button>
+          </>
         ) : phase === "ready" && turn ? (
           <>
-            <h3>O que você faz?</h3>
+            <h3>{talk ? "O que você diz?" : "O que você faz?"}</h3>
+            <button
+              className="reset"
+              aria-pressed={!talk}
+              onClick={() => {
+                address(false);
+                question(false);
+              }}
+            >
+              Agir
+            </button>
+            {s.present && (
+              <button
+                className="reset"
+                aria-pressed={talk}
+                onClick={() => {
+                  address(true);
+                  question(false);
+                  input.current?.focus();
+                }}
+              >
+                Falar com {s.present.name}
+              </button>
+            )}
             <div className="choices">
-              {turn.options.map((o) => (
-                <button
-                  key={o}
-                  className="reset"
-                  aria-pressed={choice === o}
-                  onClick={() => {
-                    write(o);
-                    pick(o);
-                    input.current?.focus();
-                  }}
-                >
-                  {o}
-                </button>
-              ))}
+              {turn.options
+                .filter((o) => !talk && (o !== "Conversar" || !!s.present))
+                .map((o) => (
+                  <button
+                    key={o}
+                    className="reset"
+                    aria-pressed={choice === o}
+                    onClick={() => {
+                      address(o === "Conversar");
+                      question(false);
+                      write(o);
+                      pick(o);
+                      input.current?.focus();
+                    }}
+                  >
+                    {o}
+                  </button>
+                ))}
             </div>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (text.trim()) void send("act");
+                if (!text.trim()) return;
+                if (
+                  !talk &&
+                  s.present &&
+                  !check &&
+                  /^(eu )?(digo|falo|pergunto|conversar|perguntar|falar|conto|contar|["“])/i.test(
+                    text.trim(),
+                  )
+                ) {
+                  question(true);
+                  return;
+                }
+                void send(
+                  talk ? "talk" : "act",
+                  talk ? s.present?.id : undefined,
+                );
               }}
             >
               <textarea
@@ -235,12 +352,21 @@ export function Scene({
                 maxLength={2000}
                 value={text}
                 onChange={(e) => {
+                  question(false);
                   write(e.target.value);
                   pick("");
                 }}
               />
-              <button disabled={!text.trim()}>OK</button>
+              <button disabled={!text.trim()}>
+                {check ? "Enviar como ação" : "OK"}
+              </button>
             </form>
+            {check && (
+              <p role="alert">
+                Parece uma fala. Selecione Falar com {s.present?.name} para
+                enviar ao personagem ou confirme como ação do Mestre.
+              </p>
+            )}
           </>
         ) : (
           <div role="status">

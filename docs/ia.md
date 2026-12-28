@@ -78,7 +78,8 @@ Execute `docker compose up -d --force-recreate app`. Se estava usando o modo loc
 | Campo | Efeito |
 | --- | --- |
 | NPC_MODEL, SUMMARY_MODEL | Se vazios, usam GM_MODEL no mesmo provedor. |
-| EMBEDDING_MODEL | Reservado para a busca semântica futura. |
+| EMBEDDING_MODEL | Modelo opcional para a rota de embeddings do mesmo provedor. Vazio mantém a busca textual. |
+| EMBEDDING_DAILY_LIMIT | Até 50 tentativas por instalação por dia UTC por padrão. Zero suspende os envios. |
 | AI_TIMEOUT_SECONDS | Prazo de cada chamada, de 1 a 300 segundos. Padrão 120. |
 | AI_MAX_RETRIES | De 0 a 3 repetições em falhas transitórias da listagem. Padrão 0. A geração nunca é reenviada automaticamente. |
 | AI_DAILY_TEST_LIMIT | Dez gerações reais por dia por padrão, somando modos local e remoto e todas as sessões. Zero bloqueia ambas. |
@@ -86,3 +87,13 @@ Execute `docker compose up -d --force-recreate app`. Se estava usando o modo loc
 A cota renova à meia-noite UTC. Toda geração real iniciada conta, inclusive falhas. É um limite de tentativas de diagnóstico, sem garantia de custo financeiro. Os totais de tokens dependem dos campos enviados pelo provedor. Um traço indica valor desconhecido. A latência inclui novas tentativas de listagem.
 
 O painel mostra o uso da sessão atual e o saldo global. Após recriar app, atualize o painel antes de confirmar outro teste. Uma falha de configuração não desativa o restante da mesa. Use apenas em ambiente local confiável. A identidade experimental do navegador não serve de autenticação para implantação pública.
+
+## Busca por significado
+
+O app tenta habilitar a extensão vector se o PostgreSQL a disponibilizar. A imagem do Compose já inclui o pgvector. Em uma campanha adulta com provedor compatível, configure `EMBEDDING_MODEL` no arquivo local, recrie o app e ative a opção na mesa. Use um modelo que aceite lotes no endpoint `/embeddings` do mesmo provedor. A opção vale para essa campanha até recarregar a página. Um modelo de conversa pode não oferecer vetores.
+
+Quando a opção está ativa, o provedor pode cobrar por uma requisição adicional por envio. O lote reúne a consulta e até oito trechos do contexto autorizado. O diálogo usa apenas registros do interlocutor. O Mestre pode usar o registro público da mesa. Abrir o Escudo ou recarregar a página não envia lotes. Mock e campanhas infantis usam apenas busca local.
+
+O índice textual é atualizado com os turnos concluídos. O índice vetorial é gradual. O painel indica quantos registros do personagem têm vetor para a configuração atual. Os vetores são guardados em arrays de números reais com origem e identificação de configuração. A classificação usa distância de cosseno via pgvector após restringir a audiência e a dimensão. Uma consulta sem cobertura completa pode não localizar uma paráfrase antiga.
+
+A cota de vetores é independente da cota de narração. Falha, resposta inválida, falta da extensão ou cota esgotada preservam a busca textual. O prazo de cada pedido de vetores é de até três segundos, limitado também pelo prazo do cliente HTTP. Não há repetição automática. Vetores anteriores continuam no banco ao mudar a configuração.
