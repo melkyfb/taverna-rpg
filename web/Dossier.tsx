@@ -64,6 +64,9 @@ const reasons: Record<string, string> = {
   timeout: "A Taverna atingiu o limite de espera.",
   upstream_timeout:
     "O provedor encerrou a espera (HTTP 408 ou 504). Confira o serviço de IA antes de retomar.",
+  partial: "Campos válidos salvos. Faltam apenas as correções desta parte.",
+  schema_refused:
+    "O provedor recusou o formato estruturado. A próxima tentativa usará JSON comum.",
   invalid: "Conteúdo incompatível com a aventura.",
   malformed: "Resposta incompleta ou fora do formato.",
   auth: "Verifique a credencial do provedor.",
@@ -275,7 +278,7 @@ export function Dossier({
                   <p>
                     Etapa {Math.min(6, s.done + 1)} de 6 ·{" "}
                     {s.state === "running" && s.wait > 0
-                      ? `Nova tentativa ${s.retry} de ${s.retries} em ${s.wait} s.`
+                      ? `${s.failure === "partial" ? "Campos válidos salvos. " : s.failure === "schema_refused" ? "Tentando sem o esquema. " : ""}Nova tentativa ${s.retry} de ${s.retries} em ${s.wait} s.`
                       : s.failure
                         ? reasons[s.failure] || "Falha no provedor."
                         : "Preparando a aventura…"}

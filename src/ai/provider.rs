@@ -2,7 +2,18 @@ mod stream;
 use super::{Operation, Role};
 use reqwest::{Client, Url, header::HeaderValue, redirect::Policy};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+pub struct Prompt<'a> {
+    pub text: &'a str,
+    pub schema: Option<Value>,
+}
+impl<'a> From<&'a str> for Prompt<'a> {
+    fn from(text: &'a str) -> Self {
+        Self { text, schema: None }
+    }
+}
+
 use uuid::Uuid;
 
 const LOCAL: &str = "http://ollama:11434/v1";
@@ -23,6 +34,7 @@ pub struct Config {
     pub embedding: String,
     pub embed_limit: i64,
     pub scene_budget: i64,
+    schema_enabled: AtomicBool,
     pub streaming: bool,
     pub idle: u64,
     pub total: u64,
@@ -66,6 +78,7 @@ impl Config {
             scene_budget: 50,
             embedding: String::new(),
             embed_limit: 50,
+            schema_enabled: AtomicBool::new(true),
             streaming: false,
             idle: 180,
             total: 0,
@@ -131,6 +144,11 @@ impl Config {
         self.scene_budget = number("MESA_DAILY_LIMIT", 50, 0, 1000000)? as i64;
         self.limit = number("AI_DAILY_TEST_LIMIT", 10, 0, i32::MAX as u64)? as i32;
         self.retries = number("AI_MAX_RETRIES", 0, 0, 3)? as u32;
+        self.schema_enabled = AtomicBool::new(match get("DOSSIE_JSON_SCHEMA").trim() {
+            "" | "true" => true,
+            "false" => false,
+            _ => return Err("DOSSIE_JSON_SCHEMA"),
+        });
         self.streaming = match get("AI_STREAMING").trim() {
             "" | "false" => false,
             "true" => true,
@@ -237,7 +255,7 @@ impl Config {
         for attempt in 0..=attempts {
             let result = self
                 .adapter
-                .invoke(op, model, PROMPT, 64, self.timeout, None)
+                .invoke(op, model, PROMPT.into(), 64, self.timeout, None)
                 .await;
             if attempt == attempts
                 || !matches!(
@@ -267,7 +285,7 @@ impl Adapter {
         &self,
         op: Operation,
         model: &str,
-        prompt: &str,
+        message: Prompt<'_>,
         cap: u64,
         timeout: u64,
         stream: Option<stream::Stream<'_>>,
@@ -283,13 +301,16 @@ impl Adapter {
             }
             Self::Http { client, base, key } => (client, base, key),
         };
+        let prompt = message.text;
         let connection = op == Operation::Connect;
         let mut request = if connection {
             client.get(format!("{base}/models"))
         } else {
-            client.post(format!("{base}/chat/completions")).json(&json!({
- "model":model,"stream":stream.is_some(),"max_tokens":cap,"messages":[{"role":"user","content":prompt}]
- }))
+            let mut body = json!({"model":model,"stream":stream.is_some(),"max_tokens":cap,"messages":[{"role":"user","content":prompt}]});
+            if let Some(schema) = &message.schema {
+                body["response_format"] = schema.clone();
+            }
+            client.post(format!("{base}/chat/completions")).json(&body)
         };
         if !key.is_empty() {
             request = request.bearer_auth(key);
@@ -304,6 +325,33 @@ impl Adapter {
             .map_err(failure)?;
         match response.status().as_u16() {
             200..=299 => {}
+            400 | 422 if message.schema.is_some() => {
+                // Never log or persist a provider error body. Other client errors are terminal.
+                let mut bytes = Vec::new();
+                while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk())
+                    .await
+                    .map_err(|_| "timeout")?
+                    .map_err(failure)?
+                {
+                    if bytes.len() + chunk.len() > 16384 {
+                        return Err("refused");
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                let detail = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+                if [
+                    "response_format",
+                    "json_schema",
+                    "json schema",
+                    "structured output",
+                ]
+                .iter()
+                .any(|key| detail.contains(key))
+                {
+                    return Err("schema_refused");
+                }
+                return Err("refused");
+            }
             401 | 403 => return Err("auth"),
             404 | 405 | 501 if connection => return Err("unsupported"),
             404 => return Err("missing"),
@@ -369,7 +417,7 @@ impl Config {
             .invoke(
                 Operation::Generate,
                 &self.models[usize::from(talk)],
-                prompt,
+                prompt.into(),
                 self.scene_cap,
                 self.timeout,
                 None,
@@ -432,40 +480,34 @@ impl Config {
         }
         Some(result)
     }
-    pub async fn stream(
+    pub async fn dossier(
         &self,
-        prompt: &str,
+        mut prompt: Prompt<'_>,
         timeout: u64,
-        activity: &std::sync::atomic::AtomicU64,
+        activity: &AtomicU64,
     ) -> Outcome {
-        self.adapter
+        if !self.schema_enabled.load(Ordering::Relaxed) {
+            prompt.schema = None;
+        }
+        let stream = self.streaming.then_some(stream::Stream {
+            idle: self.idle,
+            activity,
+        });
+        let result = self
+            .adapter
             .invoke(
                 Operation::Generate,
                 &self.models[0],
                 prompt,
                 self.cap,
                 timeout,
-                Some(stream::Stream {
-                    idle: self.idle,
-                    activity,
-                }),
+                stream,
             )
-            .await
-    }
-    pub async fn generate(&self, prompt: &str) -> Outcome {
-        self.generate_long(prompt, self.timeout).await
-    }
-    pub async fn generate_long(&self, prompt: &str, timeout: u64) -> Outcome {
-        self.adapter
-            .invoke(
-                Operation::Generate,
-                &self.models[0],
-                prompt,
-                self.cap,
-                timeout,
-                None,
-            )
-            .await
+            .await;
+        if matches!(result, Err("schema_refused")) {
+            self.schema_enabled.store(false, Ordering::Relaxed);
+        }
+        result
     }
 }
 
@@ -564,6 +606,7 @@ mod tests {
         for (field, value) in [
             ("AI_TIMEOUT_SECONDS", "3601"),
             ("AI_STREAMING", "invalid"),
+            ("DOSSIE_JSON_SCHEMA", "yes"),
             ("AI_IDLE_TIMEOUT_SECONDS", "0"),
             ("DOSSIE_TOTAL_TIMEOUT_SECONDS", "-1"),
             ("AI_DAILY_TEST_LIMIT", "-1"),

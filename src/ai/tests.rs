@@ -728,9 +728,18 @@ async fn slow_adventure() {
     ))
     .await;
     let cfg = provider::fixture(&base);
-    assert_eq!(cfg.generate("test").await.err(), Some("timeout"));
     assert_eq!(
-        cfg.generate_long("test", 3).await.unwrap().text.as_deref(),
+        cfg.dossier("test".into(), cfg.timeout, &Default::default())
+            .await
+            .err(),
+        Some("timeout")
+    );
+    assert_eq!(
+        cfg.dossier("test".into(), 3, &Default::default())
+            .await
+            .unwrap()
+            .text
+            .as_deref(),
         Some("{}")
     );
 }
@@ -925,6 +934,10 @@ async fn incremental_recovery() {
  if i==1{assert_eq!(v.as_object().unwrap().len(),4)}
  if i==2||i==3{assert_eq!(v.as_object().unwrap().len(),2)}
  if i==4{assert!(v.get("/0/goal").is_some())}
+ let shape=&body["response_format"]["json_schema"]["schema"];
+ assert_eq!(shape["properties"].as_object().unwrap().len(),v.as_object().unwrap().len());
+ if i==5{assert_eq!(v.as_object().unwrap().len(),1);assert!(v.get("/0/when").is_some());}
+ let template=if i==4{json!({"/0/goal":v["/0/goal"],"/0/when":false}).to_string()}else{template.to_owned()};
  assert_eq!(body["stream"],true);
  let reason=if i==1{"length"}else{"stop"};
  if i!=2 {
@@ -1056,7 +1069,7 @@ async fn incremental_recovery() {
             assert_eq!(state["pieces"], 2);
         } else {
             assert_eq!(state["state"], "ready", "{state}");
-            assert_eq!(calls.load(Ordering::SeqCst), 19);
+            assert_eq!(calls.load(Ordering::SeqCst), 20);
             let parts: Value = query_scalar("select parts from dossiers where c=$1")
                 .bind(c)
                 .fetch_one(&p)
@@ -1111,17 +1124,63 @@ async fn streaming_dossier() {
         }
     });
     let signal = std::sync::atomic::AtomicU64::new(0);
-    let a = cfg.stream("test", 1, &signal).await.unwrap();
+    let a = cfg.dossier("test".into(), 1, &signal).await.unwrap();
     assert_eq!(a.text.as_deref(), Some("Lua e sol"));
     assert_eq!(a.output, Some(3));
     assert_eq!(
-        cfg.stream("test", 1, &signal).await.err(),
+        cfg.dossier("test".into(), 1, &signal).await.err(),
         Some("idle_timeout")
     );
-    assert!(cfg.stream("test", 1, &signal).await.unwrap().truncated);
+    assert!(
+        cfg.dossier("test".into(), 1, &signal)
+            .await
+            .unwrap()
+            .truncated
+    );
     assert_eq!(
-        cfg.stream("test", 1, &signal).await.err(),
+        cfg.dossier("test".into(), 1, &signal).await.err(),
         Some("truncated")
     );
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn schema_refusal_uses_next_authorized_attempt() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let base = serve(Router::new().route(
+        "/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n < 2 {
+                    assert_eq!(body["response_format"]["type"], "json_schema");
+                    if n == 0 {
+                        return (S::BAD_REQUEST, "invalid model").into_response();
+                    }
+                    return (S::UNPROCESSABLE_ENTITY, "unsupported response_format").into_response();
+                }
+                assert!(body.get("response_format").is_none());
+                Json(json!({"choices":[{"message":{"content":"{}"}}]})).into_response()
+            }
+        }),
+    ))
+    .await;
+    let cfg = provider::fixture(&base);
+    let prompt = || provider::Prompt {
+        text: "teste",
+        schema: Some(chunks::Draft::new(1).schema()),
+    };
+    let activity = Default::default();
+    assert_eq!(
+        cfg.dossier(prompt(), 3, &activity).await.err(),
+        Some("refused")
+    );
+    assert_eq!(
+        cfg.dossier(prompt(), 3, &activity).await.err(),
+        Some("schema_refused")
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert!(cfg.dossier(prompt(), 3, &activity).await.is_ok());
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
 }

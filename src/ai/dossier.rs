@@ -307,7 +307,11 @@ async fn work(
                 None => story::prompt(&input, parts),
             };
             let started = Instant::now();
-            let answer = background::request(p, c, token, cfg, &prompt, timeout).await;
+            let message = provider::Prompt {
+                text: &prompt,
+                schema: draft.as_ref().map(chunks::Draft::schema),
+            };
+            let answer = background::request(p, c, token, cfg, message, timeout).await;
             eprintln!(
                 "dossie etapa={} tentativa={} duracao_ms={} resultado={}",
                 i + 1,
@@ -394,6 +398,8 @@ async fn work(
                         | "rate_limited"
                         | "malformed"
                         | "invalid"
+                        | "partial"
+                        | "schema_refused"
                         | "truncated"
                 );
                 let retry = cfg.auto_continue && transient && retries < cfg.dossier_retries as i32;
