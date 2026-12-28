@@ -22,6 +22,8 @@ type Entry = {
   genre: string;
   system?: string;
   demo: boolean;
+  snapshot: unknown;
+  started: boolean;
   opened: string | null;
   ready: boolean;
   pending: boolean;
@@ -435,6 +437,54 @@ export function Library({
       lock(false);
     }
   }
+  const [notice, notify] = useState("");
+  const [selection, select] = useState<{
+    entry: Entry;
+    action: "reset" | "delete";
+  }>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [confirmation, typeName] = useState("");
+  const deleting = selection?.action === "delete";
+  function review(entry: Entry, action: "reset" | "delete") {
+    notify("");
+    warn("");
+    typeName("");
+    select({ entry, action });
+    dialog.current?.showModal();
+  }
+  async function manage() {
+    if (!selection || busy) return;
+    const { entry, action } = selection;
+    if (deleting && confirmation !== entry.name) return;
+    lock(true);
+    try {
+      await api("/" + entry.id + "/manage", {
+        action,
+        snapshot: entry.snapshot,
+        name: deleting ? confirmation : entry.name,
+      });
+      if (deleting) set((prev) => prev?.filter((item) => item.id !== entry.id));
+      notify(
+        deleting
+          ? "Campanha deletada."
+          : "Partida reiniciada. Abra a campanha para começar.",
+      );
+    } catch (e) {
+      warn(
+        e instanceof Error && e.message === "409"
+          ? "A campanha mudou ou está ocupada. Confira a biblioteca e tente novamente."
+          : "Não foi possível confirmar a operação. Recarregue a biblioteca antes de tentar novamente.",
+      );
+    } finally {
+      dialog.current?.close();
+      lock(false);
+      api("")
+        .then(set)
+        .catch(() =>
+          warn("Recarregue a biblioteca para conferir o resultado."),
+        );
+    }
+  }
   function card(e: Entry) {
     const link = "#/mesa/" + e.id;
     return (
@@ -456,6 +506,29 @@ export function Library({
           <a href={link}>Continuar →</a>
           <a href={link + "/detalhes"}>Detalhes</a>
         </div>
+        <div className="manage">
+          {!e.demo && (
+            <button
+              className="reset"
+              disabled={busy || !e.started}
+              title={
+                e.started
+                  ? undefined
+                  : "Inicie a aventura para poder reiniciar a partida"
+              }
+              onClick={() => review(e, "reset")}
+            >
+              Resetar campanha
+            </button>
+          )}
+          <button
+            className="reset danger"
+            disabled={busy}
+            onClick={() => review(e, "delete")}
+          >
+            Deletar {e.demo ? "demonstração" : "campanha"}
+          </button>
+        </div>
       </article>
     );
   }
@@ -463,6 +536,65 @@ export function Library({
   const active = list?.filter((e) => !e.demo);
   return (
     <main className="library">
+      <dialog
+        ref={dialog}
+        className="management"
+        aria-labelledby="management-title"
+        onCancel={(e) => {
+          if (busy) e.preventDefault();
+        }}
+        onClose={() => select(undefined)}
+      >
+        <h2 id="management-title">
+          {deleting ? "Deletar definitivamente" : "Resetar campanha"}?
+        </h2>
+        <strong>{selection?.entry.name}</strong>
+        {deleting ? (
+          <>
+            <p>
+              A ficha, o Caderno do Mestre, a partida e todo o histórico desta
+              campanha serão apagados definitivamente.
+            </p>
+            <label>
+              Digite o nome completo para confirmar
+              <input
+                autoComplete="off"
+                value={confirmation}
+                onChange={(e) => typeName(e.target.value)}
+              />
+            </label>
+          </>
+        ) : (
+          <p>
+            A partida volta ao início, sem turnos, memórias, descobertas e
+            progresso de missões. A ficha atual, incluindo o ouro, o Caderno do
+            Mestre e as rolagens da ficha ficam salvos. Não é possível desfazer.
+          </p>
+        )}
+        <div className="line">
+          <button
+            className="reset"
+            disabled={busy}
+            onClick={() => dialog.current?.close()}
+          >
+            Cancelar
+          </button>
+          <button
+            className="confirmAction"
+            disabled={
+              busy || (deleting && confirmation !== selection?.entry.name)
+            }
+            onClick={manage}
+          >
+            {busy
+              ? "Aguarde…"
+              : deleting
+                ? "Deletar definitivamente"
+                : "Confirmar reset"}
+          </button>
+        </div>
+      </dialog>
+      {notice && <p role="status">{notice}</p>}
       <header>
         <b>✧　TAVERNA RPG</b>
         {!wizard && (

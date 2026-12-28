@@ -12,6 +12,11 @@ Em **Nova campanha**, escolha o sistema, o público e a dificuldade. Defina o g�
 
 As campanhas começam sem cena, itens ou história. Depois de salvar a ficha, prepare a aventura e confirme a abertura da primeira cena. Na biblioteca, o [painel de inteligência artificial](docs/ia.md) permite testar o simulador, Ollama ou um provedor remoto compatível. A biblioteca é vinculada ao perfil do navegador e ao endereço usado para acessar a mesa. Mantenha o mesmo endereço, inclusive o nome do host e a porta, para recuperar a sessão.
 
+### Reiniciar ou excluir
+
+- **Resetar campanha** fica disponível depois de iniciar a partida. Reinicia a aventura e limpa as memórias, as descobertas e o progresso de missões da partida real e da simulação. Preserva a ficha atual, inclusive o ouro, os participantes, as rolagens da ficha e o Caderno do Mestre. Os turnos anteriores deixam de aparecer na mesa e no histórico. O registro interno de eventos e o consumo de IA são mantidos.
+- **Deletar campanha** exige digitar o nome completo. A exclusão permanente remove a campanha e seus dados do banco local, inclusive ficha, Caderno e histórico. Não afeta cópias de segurança nem dados já enviados a provedores externos. Demonstrações também podem ser excluídas.
+
 ## Demonstração · A Chave da Taverna
 
 Selecione **Nova demonstração** ou continue uma demonstração anterior. Pegue a chave e recarregue a página para conferir o inventário. A narrativa desta cena é fixa.
