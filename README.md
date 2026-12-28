@@ -142,6 +142,14 @@ Em campanhas adultas, contornar uma oportunidade ou deixar passar um dia avança
 
 Em instalação de teste com o simulador, execute `python3 -B tests/progress.py`. O inventário desta entrega contém anotações com origem. Não há comércio ou transferência livre.
 
+## Correção por campo no Caderno
+
+Na geração incremental adulta, a Taverna confere cada campo de um objeto JSON legível. Se o modelo acertar o objetivo do marco e errar a condição, o PostgreSQL guarda o objetivo e o próximo pedido solicita só a condição. A resposta pode incluir campos extras, mas o servidor ignora tudo que não foi solicitado. Campos já salvos permanecem intactos. Uma resposta ilegível ou marcada como cortada continua sujeita à divisão do pedido e às tentativas configuradas.
+
+- `DOSSIE_JSON_SCHEMA=true` é o padrão. Envia o formato dos campos pendentes em `response_format`. Se o provedor responder HTTP 400 ou 422 mencionando o formato estruturado, o servidor usa JSON comum nas próximas chamadas do Caderno até reiniciar. Para provedores incompatíveis, configure `DOSSIE_JSON_SCHEMA=false`.
+- Cada correção e cada nova tentativa após recusa do esquema conta como chamada, sujeita ao limite diário e à cobrança do provedor. Com avanço automático desativado ou tentativas esgotadas, use **Retomar**.
+- O pedido recomenda até 160 caracteres. O servidor aceita até 240 por texto. O log identifica etapa, caminho do campo e motivo da rejeição sem registrar o conteúdo. Exemplo de diagnóstico com um campo ausente é `dossie etapa=2 campo=/0/when motivo=ausente`.
+
 ## Preparação em segundo plano
 
 O Caderno continua trabalhando mesmo com o navegador fechado. Para o FreeLLMAPI, configure o arquivo local e recrie o serviço `app`.

@@ -83,19 +83,11 @@ pub(super) async fn request(
     c: Id,
     token: Id,
     cfg: &Config,
-    prompt: &str,
+    prompt: provider::Prompt<'_>,
     timeout: u64,
 ) -> Result<provider::Answer, &'static str> {
     let activity = AtomicU64::new(0);
-    let call = async {
-        if cfg.streaming {
-            cfg.stream(prompt, timeout, &activity).await
-        } else if timeout > cfg.timeout {
-            cfg.generate_long(prompt, timeout).await
-        } else {
-            cfg.generate(prompt).await
-        }
-    };
+    let call = cfg.dossier(prompt, timeout, &activity);
     tokio::pin!(call);
     let mut seen = 0;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
