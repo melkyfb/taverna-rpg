@@ -26,6 +26,11 @@ type Status = {
   repair?: number;
   error?: string;
   failure?: string;
+  streaming: boolean;
+  idle: number;
+  total: number;
+  elapsed?: number;
+  inactive?: number | null;
   timeout: number;
   usage: { tokens: number; partial: boolean };
 };
@@ -40,7 +45,17 @@ const reasons: Record<string, string> = {
   stopped: "Geração pausada. As partes validadas foram salvas.",
   manual: "Parte salva. Retome para gerar a próxima.",
   truncated: "A resposta atingiu o limite de saída. Confira DOSSIE_MAX_TOKENS.",
-  split: "Resposta cortada. O pedido foi dividido em partes menores.",
+  split_timeout:
+    "O prazo da chamada terminou. O pedido foi dividido em partes menores.",
+  split_idle:
+    "A IA parou de enviar conteúdo. O pedido foi dividido em partes menores.",
+  split_upstream:
+    "O provedor encerrou a espera. O pedido foi dividido em partes menores.",
+  split: "Resposta interrompida. O pedido foi dividido em partes menores.",
+  stream_error: "O serviço de IA informou uma falha durante a transmissão.",
+  idle_timeout: "A IA parou de enviar conteúdo. Retome para tentar novamente.",
+  total_timeout:
+    "O tempo total deste lote terminou. Retome para continuar com as partes salvas.",
   quota_restored: "A geração está liberada novamente. Retome para continuar.",
   quota: "Cota diária esgotada. Retome após 00h UTC.",
   interrupted: "Preparação interrompida.",
@@ -267,10 +282,13 @@ export function Dossier({
                   </p>
                   {s.failure === "timeout" && s.action === "resume" && (
                     <p>
-                      Ao retomar, a Taverna aguardará até {s.timeout} s por
-                      chamada. As partes válidas serão mantidas. Se persistir,
-                      confira o modelo no painel de IA. Trocar de modelo exige
-                      reiniciar o rascunho.
+                      Ao retomar, a Taverna aguardará até {s.timeout} s{" "}
+                      {s.streaming
+                        ? "pelo primeiro trecho de cada chamada"
+                        : "por chamada"}
+                      . As partes válidas serão mantidas. Se persistir, confira
+                      o modelo no painel de IA. Trocar de modelo exige reiniciar
+                      o rascunho.
                     </p>
                   )}
                   {s.incremental && s.pieces > 0 && (
@@ -284,6 +302,19 @@ export function Dossier({
                   />
                   {s.state === "running" && !mock && (
                     <>
+                      <p>
+                        Tempo do lote · {Math.floor((s.elapsed ?? 0) / 60)} min{" "}
+                        {(s.elapsed ?? 0) % 60} s
+                      </p>
+                      {s.streaming && !s.wait && s.done < 5 && (
+                        <p>
+                          {s.inactive == null
+                            ? "Aguardando o primeiro trecho da IA…"
+                            : s.inactive < 4
+                              ? "Recebendo conteúdo da IA…"
+                              : `Última atividade da IA há ${s.inactive} s`}
+                        </p>
+                      )}
                       <button disabled={busy} onClick={() => send("stop")}>
                         Pausar geração
                       </button>
@@ -331,11 +362,11 @@ export function Dossier({
                         ? "Simulação local com dados de teste. Nenhuma chamada de rede."
                         : "Previsão de " +
                           s.calls +
-                          (s.calls === 1
-                            ? " chamada de até "
-                            : " chamadas de até ") +
-                          s.timeout +
-                          " s e " +
+                          (s.calls === 1 ? " chamada. " : " chamadas. ") +
+                          (s.streaming
+                            ? `Até ${s.timeout} s pelo primeiro trecho e ${s.idle} s sem atividade. `
+                            : `Até ${s.timeout} s por chamada. `) +
+                          "Até " +
                           s.cap +
                           " tokens de saída cada. " +
                           (s.remaining === null
@@ -344,6 +375,16 @@ export function Dossier({
                               s.remaining +
                               " tentativas hoje (UTC).")}
                     </p>
+                    {!mock && (
+                      <p>
+                        {s.total
+                          ? `Limite do lote de ${s.total} s. `
+                          : "Sem limite de tempo total. "}
+                        Você pode fechar o navegador.{" "}
+                        {s.auto &&
+                          "Se o servidor reiniciar, o lote ativo poderá repetir a chamada interrompida e gerar nova cobrança."}
+                      </p>
+                    )}
                     {!mock && (
                       <p>
                         {s.auto

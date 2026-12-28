@@ -925,7 +925,13 @@ async fn incremental_recovery() {
  if i==1{assert_eq!(v.as_object().unwrap().len(),4)}
  if i==2||i==3{assert_eq!(v.as_object().unwrap().len(),2)}
  if i==4{assert!(v.get("/0/goal").is_some())}
+ assert_eq!(body["stream"],true);
  let reason=if i==1{"length"}else{"stop"};
+ if i!=2 {
+    let event=json!({"choices":[{"finish_reason":reason,"delta":{"content":template}}],"usage":{"prompt_tokens":10,"completion_tokens":20}});
+    return ([("content-type","text/event-stream")],format!("data: {event}\n\ndata: [DONE]\n\n")).into_response()
+ }
+ // A provider may ignore stream=true and return a single completion.
  Json(json!({"choices":[{"finish_reason":reason,"message":{"content":template}}],"usage":{"prompt_tokens":10,"completion_tokens":20}})).into_response()
  }
  }))).await;
@@ -934,12 +940,57 @@ async fn incremental_recovery() {
     for phase in 0..4 {
         let mut cfg = provider::fixture(&base);
         cfg.incremental = true;
+        cfg.streaming = true;
         cfg.dossier_retries = if phase == 0 { 1 } else { 2 };
         cfg.budget = if phase == 2 { 6 } else { -1 };
         let revision = cfg.revision;
+        let cfg = Arc::new(cfg);
+        if phase == 3 {
+            // Startup must leave a paused job alone, even with a larger budget.
+            dossier::recover(&p, cfg.clone()).await.unwrap();
+            let status = || async {
+                query_scalar::<_, String>("select state from dossiers where c=$1")
+                    .bind(c)
+                    .fetch_one(&p)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(status().await, "paused");
+            // Simulate the old process exiting with an active, expired batch.
+            query("update dossiers set state='running',batch_started=now()-interval '1 minute' where c=$1").bind(c).execute(&p).await.unwrap();
+            let mut expired = provider::fixture(&base);
+            expired.total = 1;
+            dossier::recover(&p, Arc::new(expired)).await.unwrap();
+            for _ in 0..100 {
+                if status().await == "paused" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(status().await, "paused");
+            let failure: String = query_scalar("select failure from dossiers where c=$1")
+                .bind(c)
+                .fetch_one(&p)
+                .await
+                .unwrap();
+            assert_eq!(failure, "total_timeout");
+            query(
+                "update dossiers set state='running',batch_started=now(),failure=null where c=$1",
+            )
+            .bind(c)
+            .execute(&p)
+            .await
+            .unwrap();
+            dossier::recover(&p, Arc::new(provider::fixture("http://other.invalid")))
+                .await
+                .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 6);
+            dossier::recover(&p, cfg.clone()).await.unwrap();
+            dossier::recover(&p, cfg.clone()).await.unwrap();
+        }
         let api = serve(
             dossier::routes()
-                .layer(Extension(Arc::new(cfg)))
+                .layer(Extension(cfg))
                 .with_state(p.clone()),
         )
         .await;
@@ -947,7 +998,7 @@ async fn incremental_recovery() {
         let id = Id::new_v4();
         let a = json!({"id":id,"version":1,"revision":revision,"confirmed":true,"batch":batch,"action":if phase==0{"start"}else{"resume"}});
         batch = json!(id);
-        for _ in 0..2 {
+        for _ in 0..if phase == 3 { 0 } else { 2 } {
             assert_eq!(
                 client
                     .post(&path)
@@ -1019,4 +1070,58 @@ async fn incremental_recovery() {
         .execute(&db)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn streaming_dossier() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = provider::fixture(&format!("http://{}", listener.local_addr().unwrap()));
+    cfg.streaming = true;
+    cfg.idle = 1;
+    let server = tokio::spawn(async move {
+        for i in 0..4 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..n]).contains("\"stream\":true"));
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
+            for word in ["Lua", " e ", "sol"] {
+                let line = format!(
+                    "data: {}\r\n\r\n",
+                    json!({"choices":[{"delta":{"content":word}}]})
+                );
+                socket.write_all(&line.as_bytes()[..11]).await.unwrap();
+                socket.write_all(&line.as_bytes()[11..]).await.unwrap();
+                if i == 0 {
+                    tokio::time::sleep(Duration::from_millis(420)).await;
+                }
+                if i == 1 {
+                    for _ in 0..6 {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        let _ = socket.write_all(b": ping\n\n").await;
+                    }
+                    break;
+                }
+            }
+            if i == 0 || i == 2 {
+                let finish = if i == 0 { "stop" } else { "length" };
+                socket.write_all(format!("data: {}\n\ndata: [DONE]\n\n",json!({"choices":[{"finish_reason":finish}],"usage":{"completion_tokens":3}})).as_bytes()).await.unwrap();
+            }
+        }
+    });
+    let signal = std::sync::atomic::AtomicU64::new(0);
+    let a = cfg.stream("test", 1, &signal).await.unwrap();
+    assert_eq!(a.text.as_deref(), Some("Lua e sol"));
+    assert_eq!(a.output, Some(3));
+    assert_eq!(
+        cfg.stream("test", 1, &signal).await.err(),
+        Some("idle_timeout")
+    );
+    assert!(cfg.stream("test", 1, &signal).await.unwrap().truncated);
+    assert_eq!(
+        cfg.stream("test", 1, &signal).await.err(),
+        Some("truncated")
+    );
+    server.await.unwrap();
 }

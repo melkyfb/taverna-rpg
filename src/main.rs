@@ -156,7 +156,7 @@ async fn main() {
         }
     });
     let app = Router::new()
-        .merge(ai::routes())
+        .merge(ai::routes(&pool).await)
         .route("/api/health", get(|| async { Json(json!({"ready":true})) }))
         .route(
             "/api/campaigns",

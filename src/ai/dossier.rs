@@ -1,4 +1,6 @@
+mod background;
 use super::*;
+pub(crate) use background::recover;
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 const CONFLICT: S = S::CONFLICT;
 const INVALID: S = S::UNPROCESSABLE_ENTITY;
@@ -17,6 +19,8 @@ async fn inspect(t: &mut Tx<'_>, c: Id, v: i64, cfg: &Config) -> Result<(Value, 
     query("update dossiers set state='paused',failure='interrupted',retry_at=null where c=$1 and state='running' and (expires<=clock_timestamp() or revision<>$2)").bind(c).bind(cfg.revision).execute(&mut **t).await.map_err(private)?;
     let mock = cfg.mode == "mock";
     let row:Option<Value>=query_scalar("select jsonb_build_object('state',state,'done',jsonb_array_length(parts),
+ 'elapsed',greatest(0,floor(extract(epoch from clock_timestamp()-batch_started))),
+ 'inactive',floor(extract(epoch from clock_timestamp()-last_activity)),
  'piece',coalesce((fragments->>'done')::int,0),'left',jsonb_array_length(fragments->'queue'),
  'retry',retry_count,'wait',greatest(0,ceil(extract(epoch from retry_at-clock_timestamp()))),'failure',failure,'repair',repair,'batch',batch,'changed',input<>$3 or destination<>$4,'mock',mock) from dossiers where c=$1 and (mock=$2 or state='ready') order by mock limit 1 for update").bind(c).bind(mock).bind(&input).bind(cfg.destination()).fetch_optional(&mut **t).await.map_err(private)?;
     let mut s = row.unwrap_or(json!({"state":"idle","done":0}));
@@ -45,15 +49,14 @@ async fn inspect(t: &mut Tx<'_>, c: Id, v: i64, cfg: &Config) -> Result<(Value, 
     s["mode"] = json!(cfg.mode);
     s["model"] = json!(cfg.models[0]);
     s["error"] = json!(cfg.error);
-    s["timeout"] = json!(
-        if (s["failure"] == "timeout" || s["failure"] == "quota_restored")
-            && s["action"] == "resume"
-        {
-            cfg.timeout * 2
-        } else {
-            cfg.timeout
-        }
-    );
+    s["timeout"] = json!(if !cfg.streaming
+        && (s["failure"] == "timeout" || s["failure"] == "quota_restored")
+        && s["action"] == "resume"
+    {
+        cfg.timeout * 2
+    } else {
+        cfg.timeout
+    });
     let stage = s["done"].as_u64().unwrap() as usize;
     let child = s["child"] == true;
     let counts = if cfg.incremental && !child {
@@ -92,6 +95,9 @@ async fn inspect(t: &mut Tx<'_>, c: Id, v: i64, cfg: &Config) -> Result<(Value, 
     } else {
         0
     });
+    s["streaming"] = json!(cfg.streaming && !mock);
+    s["idle"] = json!(cfg.idle);
+    s["total"] = json!(cfg.total);
     s["cap"] = json!(cfg.cap);
     Ok((input, s))
 }
@@ -185,16 +191,21 @@ async fn start(
         .execute(&mut *t)
         .await
         .map_err(private)?;
-    query("insert into dossiers(c,mock,version,input,destination,revision,model,state,lease,expires,batch)
- values($1,$2,$3,$4,$5,$6,$7,'running',$8,clock_timestamp()+interval '30 seconds',$10)
- on conflict(c,mock) do update set fragments=case when $11 then dossiers.fragments else null end,retry_count=0,retry_at=null,batch=$10,version=$3,input=$4,destination=$5,revision=$6,model=$7,state='running',lease=$8,expires=excluded.expires,failure=null,repair=null,
+    query("insert into dossiers(c,mock,version,input,destination,revision,model,state,lease,expires,batch,batch_started,recoverable)
+ values($1,$2,$3,$4,$5,$6,$7,'running',$8,clock_timestamp()+interval '30 seconds',$10,clock_timestamp(),$12)
+ on conflict(c,mock) do update set batch_started=excluded.batch_started,recoverable=excluded.recoverable,last_activity=null,fragments=case when $11 then dossiers.fragments else null end,retry_count=0,retry_at=null,batch=$10,version=$3,input=$4,destination=$5,revision=$6,model=$7,state='running',lease=$8,expires=excluded.expires,failure=null,repair=null,
  parts=coalesce((select jsonb_agg(value order by n) from jsonb_array_elements(dossiers.parts) with ordinality as p(value,n) where n<=$9),'[]')")
- .bind(c).bind(mock).bind(v).bind(&input).bind(cfg.destination()).bind(cfg.revision).bind(&cfg.models[0]).bind(lease).bind(keep).bind(a.id).bind(a.action=="resume").execute(&mut *t).await.map_err(private)?;
+ .bind(c).bind(mock).bind(v).bind(&input).bind(cfg.destination()).bind(cfg.revision).bind(&cfg.models[0]).bind(lease).bind(keep).bind(a.id).bind(a.action=="resume").bind(cfg.auto_continue).execute(&mut *t).await.map_err(private)?;
     t.commit().await.map_err(private)?;
     let timeout = s["timeout"].as_u64().unwrap();
-    tokio::spawn(async move {
-        let _ = work(&p, c, who, &cfg, lease, timeout).await;
-    });
+    background::Job {
+        c,
+        owner: who,
+        lease,
+        batch: a.id,
+        timeout,
+    }
+    .launch(p, cfg);
     s["state"] = json!("running");
     s["batch"] = json!(a.id);
     s["done"] = json!(keep);
@@ -273,7 +284,7 @@ async fn work(
                 .await
                 .map_err(private)?;
         }
-        query("update dossiers set lease=$3,retry_at=null,failure=null,expires=clock_timestamp()+make_interval(secs=>$4) where c=$1 and lease=$2").bind(c).bind(lease).bind(token).bind(timeout as f64+5.).execute(&mut *t).await.map_err(private)?;
+        query("update dossiers set lease=$3,last_activity=null,retry_at=null,failure=null,expires=clock_timestamp()+make_interval(secs=>$4) where c=$1 and lease=$2").bind(c).bind(lease).bind(token).bind(timeout as f64+5.).execute(&mut *t).await.map_err(private)?;
         t.commit().await.map_err(private)?;
         lease = token;
         let mut draft = match fragments {
@@ -295,11 +306,19 @@ async fn work(
                 ),
                 None => story::prompt(&input, parts),
             };
-            let answer = if timeout > cfg.timeout {
-                cfg.generate_long(&prompt, timeout).await
-            } else {
-                cfg.generate(&prompt).await
-            };
+            let started = Instant::now();
+            let answer = background::request(p, c, token, cfg, &prompt, timeout).await;
+            eprintln!(
+                "dossie etapa={} tentativa={} duracao_ms={} resultado={}",
+                i + 1,
+                retries + 1,
+                started.elapsed().as_millis(),
+                match &answer {
+                    Err(reason) => *reason,
+                    Ok(a) if a.truncated => "truncated",
+                    Ok(_) => "recebido",
+                }
+            );
             answer.and_then(|a| {
                 usage = (a.input, a.output);
                 if a.truncated {
@@ -352,11 +371,24 @@ async fn work(
                 }
             }
             Err(reason) => {
-                let split = reason == "truncated" && draft.as_mut().is_some_and(|d| d.split());
+                eprintln!("dossie etapa={} falha={reason}", i + 1);
+                let split = matches!(
+                    reason,
+                    "truncated" | "idle_timeout" | "timeout" | "upstream_timeout"
+                ) && draft.as_mut().is_some_and(|d| d.split());
+                let failure = match (split, reason) {
+                    (true, "timeout") => "split_timeout",
+                    (true, "idle_timeout") => "split_idle",
+                    (true, "upstream_timeout") => "split_upstream",
+                    (true, _) => "split",
+                    _ => reason,
+                };
                 let transient = matches!(
                     reason,
                     "gateway"
                         | "timeout"
+                        | "idle_timeout"
+                        | "stream_error"
                         | "upstream_timeout"
                         | "unavailable"
                         | "rate_limited"
@@ -377,13 +409,13 @@ async fn work(
                 .bind(token)
                 .bind(draft.map(|d| json!(d)))
                 .bind(if retry { retries + 1 } else { retries })
-                .bind(if split { "split" } else { reason })
+                .bind(failure)
                 .bind(delay as f64)
                 .execute(&mut *t)
                 .await
                 .map_err(private)?;
                 if !retry {
-                    pause(&mut t, c, token, if split { "split" } else { reason }, None).await?;
+                    pause(&mut t, c, token, failure, None).await?;
                     return t.commit().await.map_err(private);
                 }
             }

@@ -28,15 +28,18 @@ use std::sync::Arc;
 use std::time::Instant;
 type Provider = Arc<Config>;
 
-pub fn routes() -> Router<PgPool> {
-    let cfg = Config::read(|k| std::env::var(k).unwrap_or_default());
+pub async fn routes(p: &PgPool) -> Router<PgPool> {
+    let cfg = Arc::new(Config::read(|k| std::env::var(k).unwrap_or_default()));
+    if dossier::recover(p, cfg.clone()).await.is_err() {
+        eprintln!("dossie evento=falha_recuperacao");
+    }
     Router::new()
         .merge(dossier::routes())
         .merge(scene::routes())
         .route("/api/ai", get(panel))
         .route("/api/ai/tests", post(run))
         .route("/api/ai/tests/{id}", get(lookup))
-        .layer(Extension(Arc::new(cfg)))
+        .layer(Extension(cfg))
 }
 
 #[derive(Deserialize)]

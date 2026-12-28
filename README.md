@@ -97,7 +97,7 @@ Em uma campanha própria, crie a ficha e abra **Mesa → Preparar aventura**. Co
 - Com um provedor configurado, o Mestre usa `GM_MODEL` e até cinco chamadas por lote. A sexta etapa valida e sela o conjunto no PostgreSQL. O histórico público recebe apenas o selo.
 - `DOSSIE_MAX_TOKENS=2048` limita a saída de cada chamada. `DOSSIE_DAILY_LIMIT=10` limita as tentativas reais por instalação e dia UTC, incluindo falhas. O painel de diagnóstico tem cota independente. O prazo inicial por chamada é `AI_TIMEOUT_SECONDS`. Cada tentativa pode gerar cobrança.
 - Para gerar em partes, use `DOSSIE_GENERATION_MODE=incremental`, `DOSSIE_AUTO_CONTINUE=true` e `DOSSIE_MAX_RETRIES=5`. O modo adulto prevê 13 chamadas antes da validação final local. O infantil usa cinco escolhas de conteúdo pré-aprovado. Com a cota padrão de 10, o modo adulto precisa de mais de um dia. Ajuste a cota conforme seu orçamento.
-- O PostgreSQL guarda cada parte validada. Se o provedor sinalizar corte, o servidor divide o pedido adulto quando houver vários campos. Falhas temporárias e respostas inválidas geram novas tentativas após 2, 4, 8, 16 e 32 segundos (cinco vezes mais em caso de HTTP 429). O contador zera após sucesso ou retomada manual. Ao esgotar as tentativas, parar o servidor ou pausar, use **Retomar**. A chamada em curso ao pausar pode ser cobrada e sua resposta será descartada.
+- O PostgreSQL guarda cada parte validada. Se o provedor sinalizar corte, o servidor divide o pedido adulto quando houver vários campos. Falhas temporárias e respostas inválidas geram novas tentativas após 2, 4, 8, 16 e 32 segundos (cinco vezes mais em caso de HTTP 429). O contador zera após sucesso ou retomada manual. Ao esgotar as tentativas ou pausar, use **Retomar**. A chamada em curso ao pausar pode ser cobrada e sua resposta será descartada.
 - Por padrão, `classic` usa uma chamada por etapa de conteúdo, com avanço automático e zero repetições. Use `DOSSIE_AUTO_CONTINUE=false` para autorizar uma chamada real por vez. O limite de saída por chamada continua sujeito ao modelo.
 - A preparação continua ao fechar a página. Após reiniciar o servidor, volte à mesa e confirme a retomada. Mudar o destino ou as entradas narrativas requer descarte confirmado do rascunho. Use uma instância do servidor neste MVP local.
 - O formato adulto usa três marcos, três missões e duas pistas por missão. No infantil, o modelo escolhe entre alternativas de um catálogo pequeno. Premissas muito específicas podem não se encaixar. Recomenda-se revisão por um adulto.
@@ -142,8 +142,24 @@ Em campanhas adultas, contornar uma oportunidade ou deixar passar um dia avança
 
 Em instalação de teste com o simulador, execute `python3 -B tests/progress.py`. O inventário desta entrega contém anotações com origem. Não há comércio ou transferência livre.
 
+## Preparação em segundo plano
+
+O Caderno continua trabalhando mesmo com o navegador fechado. Para o FreeLLMAPI, configure o arquivo local e recrie o serviço `app`.
+
+```dotenv
+AI_STREAMING=true
+AI_TIMEOUT_SECONDS=600
+AI_IDLE_TIMEOUT_SECONDS=180
+DOSSIE_TOTAL_TIMEOUT_SECONDS=0
+```
+
+- O streaming é opcional e se aplica à preparação do Caderno. O primeiro conteúdo pode levar até 600 segundos. Depois, cada trecho de texto ou raciocínio renova a espera de 180 segundos. Sinais de conexão sem conteúdo não renovam o prazo. Se o serviço devolver JSON comum, a resposta inteira precisa chegar dentro do prazo inicial. Se recusar streaming, configure `AI_STREAMING=false`. Os dois prazos aceitam de 1 a 3600 segundos. O prazo inicial também afeta as demais chamadas de IA que usam `AI_TIMEOUT_SECONDS`.
+- O limite total em segundos inclui as esperas e o tempo com o servidor desligado. Zero desativa o limite. **Retomar** inicia outro lote com as partes validadas. A interface exibe tempo e atividade sem mostrar texto da aventura.
+- Use uma instância de `app` neste MVP. Com `DOSSIE_AUTO_CONTINUE=true`, ao iniciar o servidor recupera lotes ativos autorizados nesta versão com a mesma campanha, ficha, modelo e destino. Um lote pausado ou antigo exige confirmação. A chamada interrompida pode ser refeita e cobrada novamente. O conteúdo parcial de uma chamada não é salvo.
+- Para diagnóstico, use `docker compose logs --tail=100 app`. As linhas iniciadas por `dossie` registram etapa, tentativa, duração e resultado sem texto da campanha. Os códigos `timeout`, `idle_timeout` e `upstream_timeout` distinguem o prazo inicial, a inatividade e o limite do provedor.
+
 ## Se a preparação parar
 
 - `DOSSIE_DAILY_LIMIT=unlimited` remove a cota local de preparação. O padrão é 10. Zero bloqueia as chamadas. As cotas do provedor, dos diagnósticos, da narração e dos embeddings são independentes. Tentativas ainda podem gerar cobrança.
 - Após atualizar o arquivo local e o código, execute `docker compose up -d --build app`. Recarregue a mesa e confirme a retomada. As etapas salvas continuam disponíveis com o mesmo destino e modelo.
-- Após timeout local ou liberação de cota, a retomada usa até o dobro de `AI_TIMEOUT_SECONDS` por etapa, sem acumular aumentos e sem reenvio automático. Uma resposta HTTP 502, 408 ou 504 do serviço de IA pode encerrar o pedido antes desse prazo. Confira a disponibilidade do modelo antes de insistir. Mudar de modelo requer confirmação para reiniciar o rascunho.
+- Com streaming desativado, após timeout local ou liberação de cota, a retomada manual usa até o dobro de `AI_TIMEOUT_SECONDS` por chamada. Uma resposta HTTP 502, 408 ou 504 do serviço de IA pode encerrar o pedido antes desse prazo. Confira a disponibilidade do modelo antes de insistir. Mudar de modelo requer confirmação para reiniciar o rascunho.

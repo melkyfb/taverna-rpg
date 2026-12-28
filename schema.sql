@@ -133,3 +133,7 @@ END $$;
 ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS fragments jsonb;
 ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS retry_count integer NOT NULL DEFAULT 0;
 ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+
+ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS batch_started timestamptz;
+ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS last_activity timestamptz;
+ALTER TABLE dossiers ADD COLUMN IF NOT EXISTS recoverable boolean NOT NULL DEFAULT false;
