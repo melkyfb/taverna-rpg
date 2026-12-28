@@ -281,6 +281,22 @@ async fn send(
     }
     Ok(out)
 }
+fn parse_scene(text: &str) -> Option<Value> {
+    // Some providers append a stray closing tag to an otherwise complete object.
+    let text = text.trim_end();
+    serde_json::from_str(text.strip_suffix("</pre>").unwrap_or(text)).ok()
+}
+
+#[test]
+fn scene_json_rejects_extra_content() {
+    assert_eq!(
+        parse_scene(r#"{"kind":"look"}</pre> "#),
+        Some(json!({"kind":"look"}))
+    );
+    assert!(parse_scene(r#"{} {} </pre>"#).is_none());
+    assert!(parse_scene(r#"{} extra"#).is_none());
+}
+
 async fn resolve(
     p: PgPool,
     who: Id,
@@ -303,9 +319,7 @@ async fn resolve(
         };
         cfg.narrate(&prompt, talk).await.and_then(|a| {
             usage = (a.input, a.output);
-            a.text
-                .and_then(|x| serde_json::from_str(&x).ok())
-                .ok_or("malformed")
+            a.text.and_then(|x| parse_scene(&x)).ok_or("malformed")
         })
     };
     if let Err(reason) = response.and_then(|r| turn::accept(&mut game.g, r, &game.sheet)) {
