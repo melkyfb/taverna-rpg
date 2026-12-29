@@ -1,0 +1,86 @@
+name: Testes do pull request
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testes-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Interface · TypeScript e Vite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+
+  backend:
+    name: Rust e API · PostgreSQL com pgvector
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: local_ci
+          POSTGRES_DB: taverna_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d taverna_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgres://postgres:local_ci@127.0.0.1:5432/taverna_ci
+      TEST_DATABASE_URL: postgres://postgres:local_ci@127.0.0.1:5432/taverna_ci
+      EXPECT_VECTOR: "1"
+      AI_MODE: mock
+      URL: http://127.0.0.1:18082
+      BIND: 127.0.0.1:18082
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Preparar Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - name: Habilitar pgvector antes de criar os schemas de teste
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public"
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # O teste de reserva precisa do banco sem o worker da API.
+      - run: cargo test --locked -- --include-ignored
+      - run: cargo build --locked
+      - name: Testar todas as integrações em modo simulado
+        shell: bash
+        run: |
+          target/debug/taverna &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            kill -0 "$pid"
+            if curl -fs "$URL/api/health" >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS "$URL/api/health"
+          for suite in tests/*.py; do
+            echo "::group::$suite"
+            python3 -B "$suite"
+            echo "::endgroup::"
+          done

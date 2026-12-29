@@ -1,0 +1,22 @@
+.scene fieldset.recoverPerson {
+  background: #15201d99;
+  border: 1px solid #b58b5455;
+  padding: 14px;
+  text-align: left;
+}
+.recoverPerson legend {
+  color: #f4d594;
+  padding-inline: 6px;
+}
+.recoverPerson label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.recoverPerson input,
+.recoverPerson textarea {
+  box-sizing: border-box;
+  width: 100%;
+  font-size: 16px;
+}

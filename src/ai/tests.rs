@@ -430,18 +430,22 @@ async fn scene_recovery() {
  assert!(!body.to_string().contains("sentinelaSecreta"));
  let content=match i{
  0=>json!({"kind":"look","text":"Uma luz no cais. O que você faz?"}).to_string(),
- 1=>json!({"kind":"move","text":"A ponte oscila.","risk":true,"attr":1,"skill":0,"dc":10,"reason":"A ponte está solta."}).to_string(),
- 2=>"malformed".into(),
- 3=>json!({"kind":"look","text":"O vento sopra."}).to_string(),
- 4=>json!({"kind":"move","text":"Você foi embora."}).to_string(),
- 5=>json!({"kind":"look","text":"sentinelaSecreta"}).to_string(),
+ 1|2=>{
+ assert_eq!(body.to_string().contains("Prossiga a partir do último fato"), i==2);
+ json!({"kind":"look","text":"UMA LUZ NO CAIS! O que você faz?"}).to_string()
+ },
+ 3=>json!({"kind":"move","text":"Uma luz no cais. O que você faz?","risk":true,"attr":1,"skill":0,"dc":10,"reason":"A ponte está solta."}).to_string(),
+ 4=>"malformed".into(),
+ 5=>json!({"kind":"look","text":"O vento sopra."}).to_string(),
+ 6=>json!({"kind":"move","text":"Você foi embora."}).to_string(),
+ 7=>json!({"kind":"look","text":"sentinelaSecreta"}).to_string(),
  _=>panic!("unexpected call")
  };
  Json(json!({"choices":[{"message":{"content":content}}],"usage":{"prompt_tokens":2,"completion_tokens":3}}))
  }
  }))).await;
     let mut cfg = provider::fixture(&base);
-    cfg.scene_budget = 6;
+    cfg.scene_budget = 8;
     let api = serve(
         scene::routes()
             .layer(Extension(Arc::new(cfg)))
@@ -463,8 +467,12 @@ async fn scene_recovery() {
     };
     let mut state = get().await;
     let mut faces = Value::Null;
+    let mut snapshot = None;
     for (kind, text, phase) in [
         ("open", "", "ready"),
+        ("act", "Observar", "paused"),
+        ("resume", "", "paused"),
+        ("cancel", "", "ready"),
         ("act", "Atravessar correndo", "test"),
         ("roll", "", "hidden"),
         ("reveal", "", "paused"),
@@ -498,15 +506,45 @@ async fn scene_recovery() {
             faces = state["roll"]["faces"].clone();
             assert_eq!(faces.as_array().unwrap().len(), 2);
         }
-        if kind == "resume" {
+        if kind == "open" {
+            snapshot = Some(state.clone());
+        } else if let Some(before) = &snapshot {
+            let mut expected = before["turns"].clone();
+            expected[0]["recoverable"] = json!(kind == "cancel");
+            assert_eq!(state["turns"], expected);
+            for key in ["world", "journal", "people", "place"] {
+                assert_eq!(state[key], before[key]);
+            }
+            let rows: i64 = query_scalar("select count(*) from memories where c=$1 and turn>1")
+                .bind(c)
+                .fetch_one(&p)
+                .await
+                .unwrap();
+            assert_eq!(rows, 0);
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                if kind == "act" { 2 } else { 3 }
+            );
+            if kind == "cancel" {
+                assert!(state["action"].is_null());
+                snapshot = None;
+            } else {
+                assert_eq!(state["action"], "Observar");
+                assert_eq!(state["failure"], "repeated");
+            }
+        } else if kind == "resume" {
             assert_eq!(state["turns"][1]["roll"]["faces"], faces)
         }
     }
     assert_eq!(state["failure"], "quota");
-    assert_eq!(hits.load(Ordering::SeqCst), 6);
+    assert_eq!(hits.load(Ordering::SeqCst), 8);
     let mut h = HeaderMap::new();
     h.insert("x-session", who.to_string().parse().unwrap());
     let history = replay(State(p.clone()), h, Path(c)).await.unwrap().0;
+    state["turns"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("recoverable");
     assert_eq!(history["history"][1]["scene"], state["turns"][1]);
     p.close().await;
     query(&format!("drop schema {schema} cascade"))
@@ -1272,4 +1310,92 @@ fn bakery_optional_quest_paid_once() {
     assert_eq!(g["journal"]["gold"], 11);
     progress::command(&mut g, "quit", None, "").unwrap();
     assert!(progress::command(&mut g, "travel", Some(0), "").is_err());
+}
+
+#[test]
+fn repetition_preserves_action_and_effects() {
+    let mut g =
+        json!({"book":story::sample(false),"child":false,"found":[],"at":0,"action":"","turns":[]});
+    let proposal = json!({"kind":"look","text":"Íris está aqui."});
+    turn::accept(&mut g, proposal.clone(), &Value::Null).unwrap();
+    g["action"] = json!("Observar");
+    let prior = g.clone();
+    assert_eq!(
+        turn::accept(
+            &mut g,
+            json!({"kind":"look","text":"  ÍRIS—está   aqui!","appearance":"ausente"}),
+            &Value::Null
+        ),
+        Err("repeated")
+    );
+    assert_eq!(g, prior);
+    turn::accept(
+        &mut g,
+        json!({"kind":"look","text":"Íris está aqui.","appearance":"Íris"}),
+        &Value::Null,
+    )
+    .unwrap();
+    assert_eq!(g["turns"][1]["kind"], "appearance");
+    g["target"] = json!(0);
+    g["action"] = json!("Olá");
+    turn::accept(
+        &mut g,
+        json!({"kind":"talk","text":"Íris está aqui."}),
+        &Value::Null,
+    )
+    .unwrap();
+    g["action"] = json!("Investigar os arredores");
+    turn::accept(&mut g, proposal.clone(), &Value::Null).unwrap();
+    assert_eq!(g["phase"], "confirm");
+    turn::apply(&mut g);
+    turn::finish(&mut g);
+    assert!(g["turns"][3]["clue"].is_string());
+    g["action"] = json!("Caminhar até o próximo local");
+    turn::accept(&mut g, proposal, &Value::Null).unwrap();
+    assert_eq!(g["at"], 1);
+}
+
+#[test]
+fn repetition_window_and_similarity() {
+    let mut g = json!({"book":story::sample(false),"at":0,"turns":[]});
+    let look = |text: &str| json!({"place":"Farol","kind":"look","origin":"gm","text":text});
+    let line = "A luz da lua atravessa a janela de madeira e desenha um círculo no chão antigo da pequena sala azul";
+    g["turns"] = json!([look(line)]);
+    assert!(continuity::repeated(&g, &line.replace("azul", "verde")));
+    // 17 shared trigrams in a union of 20, exactly at the 85% threshold.
+    assert!(continuity::repeated(
+        &g,
+        &line.replace("azul", "verde clara")
+    ));
+    assert!(!continuity::repeated(
+        &g,
+        &line.replace("azul", "verde muito clara")
+    ));
+    assert!(!continuity::repeated(
+        &g,
+        &line.replace("desenha um círculo", "mostra uma sombra")
+    ));
+    assert!(!continuity::repeated(&g, line.trim_end_matches(" azul")));
+    g["turns"] = json!([look("Zero"),{"place":"Farol","text":"Um","action":"Observo"},look("Dois"),look("Três")]);
+    for kind in [
+        "appearance",
+        "result",
+        "search",
+        "talk",
+        "discovery",
+        "intervention",
+    ] {
+        g["turns"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"place":"Farol","origin":"gm","kind":kind,"text":"Ignorar"}));
+    }
+    assert!(!continuity::repeated(&g, "Ignorar"));
+    assert!(!continuity::repeated(&g, "Zero"));
+    assert!(continuity::repeated(&g, "Um"));
+    g["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"place":"Farol","from":"Praia","kind":"result"}));
+    assert!(!continuity::repeated(&g, "Três"));
 }

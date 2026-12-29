@@ -6,6 +6,10 @@
 
 Essa é a pergunta central da Taverna. O projeto explora como dar continuidade a uma história gerada por IA sem entregar segredos a quem nunca os descobriu. O jogador escolhe o que fazer, o Mestre propõe consequências e o motor de regras valida o que muda no mundo.
 
+## Testes em pull requests
+
+O [workflow de pull requests](.github/workflows/pull-request.yml) compila a interface e verifica formatação, Clippy, testes Rust e os scripts Python de integração. Usa PostgreSQL 17 com pgvector, IA simulada e permissões de leitura. Um novo envio para o mesmo PR cancela a execução anterior.
+
 ## Biblioteca de campanhas
 
 Em **Nova campanha**, escolha o sistema, o público e a dificuldade. Defina o gênero e o tom, acrescente uma premissa e revise tudo antes de confirmar. Em **Detalhes**, você pode adicionar participantes. O primeiro jogador local é o protagonista e tem a única ficha jogável desta versão. Abra **Dados** para testar os atributos.
@@ -124,6 +128,18 @@ O Mestre usa `GM_MODEL` e recebe contexto público dos últimos seis turnos, dad
 Por padrão, `MESA_DAILY_LIMIT=50` limita tentativas reais por instalação e dia UTC. `MESA_MAX_TOKENS=1024` limita a saída de cada chamada. A abertura, cada ação e a narração após revelar um teste podem consumir uma chamada cada. Não há reenvio automático. Uma retomada pode ser cobrada novamente. O ambiente continua local, com uma instância da API e identidade experimental por sessão.
 
 Em ambiente descartável com `AI_MODE=mock`, rode `python3 -B tests/scene.py` para verificar a mesa. O teste Rust `scene_recovery` usa um servidor HTTP de loopback e o PostgreSQL descartável de `TEST_DATABASE_URL`.
+
+## Recuperar um personagem
+
+Em partidas adultas, o Mestre pode apresentar automaticamente uma pessoa na abertura ou em uma observação simples. Na simulação, experimente “Observo a viajante de capa verde”. Se alguém presente ficou sem botão de conversa, siga estes passos.
+
+1. Na narração do local atual, inclusive em **Turnos anteriores**, escolha **Recuperar personagem**. A opção só aparece em narrações identificáveis do Mestre com a mesa pronta, sem pendências. Falas, pistas, resultados e mensagens de sistema ficam de fora.
+2. Selecione ou digite um trecho literal de 2 a 60 caracteres que identifique a pessoa. Confira a prévia e escolha **Adicionar à cena** ou **Cancelar**. A inclusão não chama a IA nem envia uma fala.
+3. Use **Falar com** e escreva a mensagem. A pessoa permanece nesse local quando você sai e volta. Ela não recebe conversas anteriores à entrada.
+
+O limite é de quatro personagens adicionais por local. Nomes equivalentes em caixa e espaçamento no mesmo lugar reutilizam a pessoa existente. Apelidos diferentes podem criar outra pessoa. As inclusões ficam na partida e somem ao reiniciá-la. O Caderno permanece intacto. Partidas infantis seguem o catálogo.
+
+Se uma observação repetir uma das três últimas narrações elegíveis desde a última viagem, a mesa pausa a ação sem registrar a repetição. Escolha **Cancelar ação** para tentar outra ideia ou **Retomar narração** para pedir uma continuação. Cada retomada real pode consumir cota e gerar cobrança.
 
 ## Descobrir lugares e voltar
 
