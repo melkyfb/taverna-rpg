@@ -426,7 +426,7 @@ async fn scene_recovery() {
     let base=serve(Router::new().route("/chat/completions",post(move|Json(body):Json<Value>|{
  let i=count.fetch_add(1,Ordering::SeqCst);
  async move{
- assert_eq!(body["max_tokens"],1024);
+ match i {0=>assert_eq!(body["max_tokens"],2048),1|2|6|7=>assert_eq!(body["max_tokens"],656),3=>assert_eq!(body["max_tokens"],1056),_=>assert!(matches!(body["max_tokens"].as_u64(),Some(1056|2048)))}
  assert!(!body.to_string().contains("sentinelaSecreta"));
  let content=match i{
  0=>json!({"kind":"look","text":"Uma luz no cais. O que você faz?"}).to_string(),
@@ -1470,4 +1470,167 @@ fn object_evidence_is_local_and_from_narrator() {
     assert!(!p.contains("vazio") && !p.contains("Destruo"));
     g["turns"][3]["kind"] = json!("move");
     assert!(!prompt(&g).contains("lacre"));
+}
+
+#[test]
+fn pace_matrix() {
+    for (state, full, balanced, concise) in [
+        (json!({"action":""}), (400, 700), (266, 466), (133, 233)),
+        (
+            json!({"action":"Vou","effect":{"from":"A","place":"B"}}),
+            (150, 350),
+            (100, 233),
+            (50, 116),
+        ),
+        (
+            json!({"action":"Vou","effect":{"from":"A","place":"B"},"turns":[{"place":"B"}]}),
+            (100, 200),
+            (66, 133),
+            (33, 66),
+        ),
+        (
+            json!({"action":"Investigo","clue":"Sinal","roll":{"outcome":"Sucesso"}}),
+            (250, 500),
+            (166, 333),
+            (83, 166),
+        ),
+        (
+            json!({"action":"Investigo"}),
+            (100, 250),
+            (66, 166),
+            (33, 83),
+        ),
+        (
+            json!({"action":"Vou ao porto"}),
+            (100, 200),
+            (66, 133),
+            (33, 66),
+        ),
+        (
+            json!({"action":"Abro a porta"}),
+            (40, 100),
+            (26, 66),
+            (13, 33),
+        ),
+        (json!({"action":"Onde fica?"}), (10, 60), (10, 60), (10, 60)),
+        (
+            json!({"action":"","target":0}),
+            (10, 60),
+            (10, 60),
+            (10, 60),
+        ),
+    ] {
+        for (style, words, city) in [
+            ("immersive", full, (300, 500)),
+            ("balanced", balanced, (200, 333)),
+            ("concise", concise, (100, 166)),
+        ] {
+            let p = pace::select(&state, &json!({"narrativeStyle":style}), 4096);
+            assert_eq!(p.words, words);
+            let arrival = full == (150, 350);
+            assert_eq!(p.city, arrival.then_some(city));
+            assert_eq!(
+                p.tokens,
+                256 + 4 * if arrival { city.1 } else { words.1 } as u64
+            );
+        }
+    }
+    let p = pace::select(&json!({"action":""}), &json!({}), 512);
+    assert_eq!((p.words, p.tokens), ((36, 64), 512));
+}
+
+#[test]
+fn pace_limits() {
+    for (target, kind, limit) in [(Value::Null, "look", 6000), (json!(0), "talk", 1500)] {
+        for n in [limit, limit + 1] {
+            let mut g = json!({"book":story::sample(false),"found":[],"turns":[],"at":0,"present":0,"target":target,"action":if target.is_null(){""}else{"Oi"}});
+            let raw = json!({"kind":kind,"text":"á".repeat(n)});
+            assert_eq!(turn::accept(&mut g, raw, &Value::Null).is_ok(), n == limit);
+        }
+    }
+}
+
+#[test]
+fn pace_history() {
+    let turns: Vec<_> = (0..7)
+        .map(|i| json!({"action":i.to_string(),"note":"vento","text":"á".repeat(6000)}))
+        .collect();
+    let g = json!({"book":story::sample(false),"at":0,"action":"Olho","turns":turns});
+    let prompt = turn::prompt(&g, &json!({}), &json!({}), &json!([]));
+    let data: Value = serde_json::from_str(prompt.rsplit_once("Dados: ").unwrap().1).unwrap();
+    let h = data["history"].as_array().unwrap();
+    assert_eq!(h.len(), 6);
+    assert_eq!(h[0]["action"], "1");
+    assert_eq!(h[0]["note"], "vento");
+    assert_eq!(
+        h.iter()
+            .map(|t| t["text"].as_str().unwrap().chars().count())
+            .collect::<Vec<_>>(),
+        [0, 0, 0, 0, 3000, 6000]
+    );
+    assert_eq!(g["turns"], json!(turns));
+}
+
+#[tokio::test]
+async fn pace_truncated() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let base=serve(Router::new().route("/chat/completions",post(move |Json(body):Json<Value>|{
+        count.fetch_add(1,Ordering::SeqCst);
+        async move {
+            assert_eq!(body["max_tokens"],512);
+            Json(json!({"choices":[{"finish_reason":"length","message":{"content":r#"{"kind":"look","text":"Uma luz."}"#}}]}))
+        }
+    }))).await;
+    let cfg = provider::fixture(&base);
+    let mut g = json!({"book":story::sample(false),"found":[],"turns":[],"at":0,"action":""});
+    let result = scene::generate(&cfg, "prompt", false, 512, &mut (None, None))
+        .await
+        .and_then(|r| turn::accept(&mut g, r, &Value::Null));
+    assert_eq!(result, Err("truncated"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(g["turns"], json!([]));
+}
+
+#[test]
+fn pace_observation_suffix() {
+    let opening = format!(
+        "A carta está lacrada. {} Agora a carta está aberta na mesa.",
+        "á".repeat(5500)
+    );
+    let turn = |text: &str| json!({"place":"Farol","kind":"look","origin":"gm","text":text});
+    let g = json!({"book":story::sample(false),"at":0,"action":"Abro a carta","turns":[turn(&opening),turn(&"é".repeat(5000)),turn(&"í".repeat(5000))]});
+    let p = turn::prompt(
+        &g,
+        &Value::Null,
+        &Value::Null,
+        &json!([{"turn":1,"text":opening}]),
+    );
+    let data: Value = serde_json::from_str(p.rsplit_once("Dados: ").unwrap().1).unwrap();
+    assert_eq!(p.matches("carta está aberta").count(), 1);
+    let excerpt = data["earlierObservation"].as_str().unwrap().chars().count();
+    assert!(excerpt <= 600);
+    assert_eq!(
+        excerpt
+            + data["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["text"].as_str().unwrap().chars().count())
+                .sum::<usize>(),
+        9000
+    );
+    assert_eq!(data["history"][2]["text"], "í".repeat(5000));
+}
+
+#[test]
+fn pace_expansion_sentence() {
+    for action in ["Procuro uma padaria", "Vou ao mercado"] {
+        let g = json!({"book":story::sample(false),"at":0,"action":action,"turns":[]});
+        let p = turn::prompt(&g, &Value::Null, &Value::Null, &Value::Null);
+        assert!(p.contains("uma única frase curta em text"));
+        if action.contains("padaria") {
+            assert!(!p.contains("palavras"));
+        }
+    }
 }

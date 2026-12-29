@@ -74,7 +74,7 @@ impl Config {
             incremental: false,
             auto_continue: true,
             dossier_retries: 0,
-            scene_cap: 1024,
+            scene_cap: 2048,
             scene_budget: 50,
             embedding: String::new(),
             embed_limit: 50,
@@ -131,7 +131,7 @@ impl Config {
         };
         self.dossier_retries = number("DOSSIE_MAX_RETRIES", 0, 0, 5)? as u32;
         self.cap = number("DOSSIE_MAX_TOKENS", 2048, 1, 16384)?;
-        self.scene_cap = number("MESA_MAX_TOKENS", 1024, 1, 16384)?;
+        self.scene_cap = number("MESA_MAX_TOKENS", 2048, 1, 16384)?;
         self.embed_limit = number("EMBEDDING_DAILY_LIMIT", 50, 0, 1_000_000).unwrap_or(0) as i64;
         let model = get("EMBEDDING_MODEL").trim().to_string();
         let secret = get("AI_API_KEY");
@@ -412,13 +412,13 @@ impl Config {
         };
         Sha256::digest(json!([self.mode, self.models[0], base]).to_string()).to_vec()
     }
-    pub async fn narrate(&self, prompt: &str, talk: bool) -> Outcome {
+    pub async fn narrate(&self, prompt: &str, talk: bool, cap: u64) -> Outcome {
         self.adapter
             .invoke(
                 Operation::Generate,
                 &self.models[usize::from(talk)],
                 prompt.into(),
-                self.scene_cap,
+                self.scene_cap.min(cap),
                 self.timeout,
                 None,
             )

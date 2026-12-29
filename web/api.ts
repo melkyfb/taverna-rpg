@@ -13,3 +13,16 @@ export async function request(path: string, body?: object, timeout = 5000) {
   if (!r.ok) throw Error(String(r.status));
   return r.json();
 }
+
+export function saveNarrativeStyle(
+  campaign: string,
+  version: number,
+  style: import("./NarrativeStyle").Style,
+) {
+  return api("/" + campaign + "/commands", {
+    id: crypto.randomUUID(),
+    kind: "narrative_style",
+    version,
+    style,
+  });
+}

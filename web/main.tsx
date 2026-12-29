@@ -255,7 +255,7 @@ function Table({
           {room.sheet && !pending && (
             <Dossier
               key={room.id}
-              title={room.config.name}
+              config={room.config}
               id={room.id}
               version={room.version}
               refresh={() => refresh("/" + room.id)}

@@ -10,6 +10,10 @@ def manage(action, status=200, snapshot=None):
     e = snapshot or entry()
     return t.call(path + "/manage", dict(action=action, snapshot=e["snapshot"], name=e["name"]), status)
 
+assert s.send("act", "Atravessar correndo")["phase"] == "test"
+s.m.send(s.m.cmd("narrative_style", style="balanced"), 409)
+s.send("cancel")
+s.m.send(s.m.cmd("narrative_style", style="immersive"))
 old = entry()
 assert old["started"]
 original = s.m.state()
@@ -23,6 +27,7 @@ manage("delete", 409, old | {"name": "errado"})
 s.send("act", "Observo")
 manage("reset", 409, old)
 manage("reset")
+assert s.m.state()["config"]["narrativeStyle"] == "immersive"
 assert not entry()["started"]
 assert s.state()["phase"] == "idle" and not s.state()["turns"]
 assert s.state()["serial"] == before["serial"]

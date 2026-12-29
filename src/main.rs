@@ -50,12 +50,12 @@ async fn replay(State(pool): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) -> 
         if *seq != n as i64 + 1 || *s != 1 {
             return Err(S::CONFLICT);
         }
-        if real && matches!(k.as_str(), "sheet" | "participant") {
+        if real && matches!(k.as_str(), "sheet" | "participant" | "narrative_style") {
             campaigns::project(&mut state["config"], k, data)?
         }
         match k.as_str() {
             "reset" if real => history.retain(|v| v.get("scene").is_none()),
-            "participant" if real => (),
+            "participant" | "narrative_style" if real => (),
             "sealed" if real && data == &json!({"sealed":true}) => history.push(data),
             "scene" if real && data["scene"].is_object() => {
                 if data["journal"]["gold"].is_number() && state["sheet"].is_object() {

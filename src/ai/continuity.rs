@@ -172,10 +172,29 @@ pub(super) fn object_context(g: &Value) -> Option<&str> {
         })
         .skip(1)
         .find(|w| w.chars().count() >= 4)?;
-    scene(g)
+    let text = scene(g)
         .take(32)
         .filter_map(|t| t["text"].as_str())
-        .find(|text| words(text).contains(object))
+        .find(|text| words(text).contains(object))?;
+    // Keep a Unicode-safe window around the object, even near the end of a long turn.
+    let mut offset = text.len();
+    for part in text.split_inclusive(|c: char| !c.is_alphanumeric()).rev() {
+        offset -= part.len();
+        if part
+            .trim_end_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+            == *object
+        {
+            let start = text[..offset]
+                .char_indices()
+                .rev()
+                .nth(199)
+                .map_or(0, |(i, _)| i);
+            let tail = &text[start..];
+            return Some(&tail[..tail.char_indices().nth(600).map_or(tail.len(), |(i, _)| i)]);
+        }
+    }
+    None
 }
 
 // Only flag a recap for a concrete request, never merely because a setting recurs.

@@ -1,3 +1,4 @@
+import { NarrativeStyle, styles, type Style } from "./NarrativeStyle";
 import { Ai } from "./Ai";
 import { useEffect, useRef, useState } from "react";
 import type { Room } from "./Panels";
@@ -9,6 +10,7 @@ export type Config = {
   name: string;
   genre: string;
   tone: string;
+  narrativeStyle?: Style;
   setting: string;
   premise: string;
   system: string;
@@ -32,6 +34,7 @@ const blank: Config = {
   name: "",
   genre: "Fantasia",
   tone: "Aventura",
+  narrativeStyle: "immersive",
   setting: "",
   premise: "",
   system: "",
@@ -166,6 +169,7 @@ function Summary({ cfg }: { cfg: Config }) {
         {Object.entries({
           Gênero: cfg.genre,
           Tom: cfg.tone,
+          "Estilo de narração": styles[cfg.narrativeStyle ?? "immersive"].name,
           Sistema: cfg.system,
           Público: cfg.audience,
           Dificuldade: cfg.difficulty,
@@ -259,7 +263,7 @@ function Wizard({
     edit(changed);
   }, [changed, edit]);
   function field(
-    key: keyof Omit<Config, "participants">,
+    key: keyof Omit<Config, "participants" | "narrativeStyle">,
     label: string,
     max: number,
     choices?: string[],
@@ -335,6 +339,11 @@ function Wizard({
             {field("audience", "Público", 0, ["infantil", "adulto"])}
             {field("system", "Sistema", 0, ["D20", "2D6"])}
           </div>
+          <NarrativeStyle
+            value={cfg.narrativeStyle}
+            disabled={busy || cfg.audience === "infantil"}
+            onChange={(narrativeStyle) => set({ ...cfg, narrativeStyle })}
+          />
           {field("difficulty", "Dificuldade", 0, [
             "fácil",
             "normal",

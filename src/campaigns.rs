@@ -20,12 +20,34 @@ impl Person {
         Ok(())
     }
 }
+#[derive(Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NarrativeStyle {
+    #[default]
+    Immersive,
+    Balanced,
+    Concise,
+}
+
+fn explicit_style<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<NarrativeStyle>, D::Error> {
+    NarrativeStyle::deserialize(d).map(Some)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     name: String,
     genre: String,
     tone: String,
+    #[serde(
+        rename = "narrativeStyle",
+        default,
+        deserialize_with = "explicit_style",
+        skip_serializing_if = "Option::is_none"
+    )]
+    narrative_style: Option<NarrativeStyle>,
     setting: String,
     premise: String,
     system: String,
@@ -190,6 +212,7 @@ pub async fn opened(State(p): State<PgPool>, h: HeaderMap, Path(c): Path<Id>) ->
 pub fn project(config: &mut Value, kind: &str, payload: &Value) -> Result<(), S> {
     let people = config["participants"].as_array_mut().ok_or(S::CONFLICT)?;
     match kind {
+        "narrative_style" => config["narrativeStyle"] = payload["style"].clone(),
         "participant" => people.push(payload["person"].clone()),
         "sheet" => {
             let name = &payload["sheet"]["name"];
