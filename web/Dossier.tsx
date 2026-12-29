@@ -99,12 +99,14 @@ const reasons: Record<string, string> = {
   missing: "Modelo indisponível.",
 };
 export function Dossier({
+  title,
   id,
   version,
   refresh,
 }: {
   id: string;
   version: number;
+  title: string;
   refresh: () => Promise<void>;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
@@ -225,6 +227,16 @@ export function Dossier({
               )}
               {!doc && !review && (
                 <Scene
+                  title={title}
+                  shield={
+                    <button
+                      className="reset"
+                      ref={trigger}
+                      onClick={() => ask("shield")}
+                    >
+                      Escudo do Mestre
+                    </button>
+                  }
                   id={id}
                   version={version}
                   refresh={refresh}
@@ -288,11 +300,7 @@ export function Dossier({
                     Voltar
                   </button>
                 </>
-              ) : (
-                <button ref={trigger} onClick={() => ask("shield")}>
-                  Escudo do Mestre
-                </button>
-              )}
+              ) : null}
             </>
           ) : s.error ? (
             <p>Confira {s.error} na configuração de IA.</p>

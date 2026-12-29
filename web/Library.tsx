@@ -345,7 +345,8 @@ function Wizard({
           <h3>Participantes</h3>
           <p>
             O primeiro jogador local será o protagonista. Só ele terá ficha
-            jogável nesta versão. Você pode montar o grupo depois.
+            jogável nesta versão. Companheiros acompanham as viagens e respondem
+            no chat quando você fala com eles.
           </p>
           {cfg.participants.map((p, i) => (
             <div key={i} className="person">

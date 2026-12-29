@@ -168,6 +168,11 @@ function Table({
     void api("/" + table + "/open", {}).catch(() => {});
     void play();
   }, []);
+  useEffect(() => {
+    if (message !== "Ficha salva.") return;
+    const timer = window.setTimeout(() => warn(""), 2500);
+    return () => window.clearTimeout(timer);
+  }, [message]);
   const held = room?.held;
   return (
     <main>
@@ -249,7 +254,8 @@ function Table({
           )}
           {room.sheet && !pending && (
             <Dossier
-              key={room.id + room.version}
+              key={room.id}
+              title={room.config.name}
               id={room.id}
               version={room.version}
               refresh={() => refresh("/" + room.id)}

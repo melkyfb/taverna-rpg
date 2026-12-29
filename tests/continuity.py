@@ -87,3 +87,20 @@ saved = t.call(shield, batch)
 assert all(saved[k] == book[k] for k in ("parts", "serial"))
 assert child == t.call(child_path)
 print("OK recuperação, concorrência, memória, viagem, Caderno e reset")
+
+# A companion added after opening cannot inherit earlier private messages.
+t.call(p, s.body("talk", "Conversa anterior") | dict(target=0))
+past = s.state()["turns"]
+m.send(m.cmd("participant", person=dict(name="Mira", role="companion")))
+joined = s.state()
+assert joined["turns"] == past
+mira, = [person for person in joined["people"] if person["name"] == "Mira"]
+assert all(person["name"] != m.sheet["name"] for person in joined["people"])
+t.call(p, s.body("talk", "Vamos viajar") | dict(target=mira["id"]))
+assert s.state()["turns"][-1]["speaker"] == "Mira"
+arrival = s.send("act", "Caminhar")
+assert arrival["place"] != joined["place"] and mira in arrival["people"]
+assert all(person["id"] != 0 for person in arrival["people"])
+memory = t.call(p+"/memory", dict(confirmed=True, target=mira["id"], batch=batch["batch"]))
+assert "Vamos viajar" in str(memory) and "Conversa anterior" not in str(memory)
+print("OK companheiro, interlocutor, privacidade e viagem")
