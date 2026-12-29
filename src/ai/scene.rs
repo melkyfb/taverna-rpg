@@ -484,4 +484,22 @@ fn describe_arrival() {
         assert_eq!(effects(&game.g), before);
         assert_eq!(game.transition(&describe), Err(BAD));
     }
+
+    let origin = turn::place(&game.g);
+    let mut walk = cmd("act", None);
+    walk.text = "Caminhar".into();
+    assert_eq!(game.transition(&walk), Ok(true));
+    turn::accept(
+        &mut game.g,
+        json!({"kind":"move","text":"Ao chegar, você vê uma fonte de pedra."}),
+        &game.sheet,
+    )
+    .unwrap();
+    let arrival = game.g["turns"].as_array().unwrap().last().unwrap();
+    assert_eq!(arrival["kind"], "move");
+    assert_eq!(arrival["from"], origin);
+    assert_ne!(turn::place(&game.g), origin);
+    assert!(arrival.get("localTravel").is_none());
+    assert!(!game.can_describe());
+    assert_eq!(game.transition(&describe), Err(BAD));
 }
