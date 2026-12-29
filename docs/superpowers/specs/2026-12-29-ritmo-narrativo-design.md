@@ -23,6 +23,8 @@ Metas aproximadas em palavras para Imersivo. Nunca preencher espaço para alcan�
 
 Proponho Equilibrado com cerca de dois terços e Conciso com um terço dessas faixas, mantendo as trocas rápidas iguais. O servidor usa o estado confirmado para distinguir abertura, local já visitado, resultado de teste, ação e destinatário. Na primeira chegada, o Mestre usa a descrição disponível para distinguir cidade de ambiente. Um deslocamento proposto não autoriza narrar uma chegada. Em caso de dúvida, preferir a ação imediata. Reservar evento decisivo para uma consequência relevante confirmada pelo motor. Perguntas breves têm resposta direta. Explicações pedidas podem ser desenvolvidas.
 
+Decisão proposta para viagens sem teste — quando a confirmação local encerrar o turno sem narração, mostrar a opção “Descrever o local” no chat após a chegada. Só gerar se o jogador escolher essa ação, indicando o uso de IA. Não exigir o clique para continuar. Se o jogador seguir direto, priorizar a ação seguinte sem interrompê-la com uma descrição longa. A descrição usa a visita anterior ao deslocamento como referência e não repete o movimento nem concede efeitos. Se a chegada já tiver narração de resultado, usar essa resposta e dispensar o botão.
+
 Na abertura, situar o jogador, mostrar algo em movimento e deixar uma decisão em aberto. Na chegada, descrever detalhes que ajudem a escolher caminhos. Em eventos, mostrar consequências perceptíveis. Em retornos, destacar mudanças. Usar parágrafos legíveis no chat. Manter as proteções do PR 19, a privacidade dos agentes e a separação de falas. Não inventar sucesso, escolhas, pistas ou gastos. Não gerar falas de vários agentes nesta entrega.
 
 ## Limites e validação
