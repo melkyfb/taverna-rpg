@@ -1591,3 +1591,43 @@ async fn pace_truncated() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert_eq!(g["turns"], json!([]));
 }
+
+#[test]
+fn pace_observation_suffix() {
+    let opening = format!("{} A carta está lacrada na mesa.", "á".repeat(5500));
+    let turn = |text: &str| json!({"place":"Farol","kind":"look","origin":"gm","text":text});
+    let g = json!({"book":story::sample(false),"at":0,"action":"Abro a carta","turns":[turn(&opening),turn(&"é".repeat(5000)),turn(&"í".repeat(5000))]});
+    let p = turn::prompt(
+        &g,
+        &Value::Null,
+        &Value::Null,
+        &json!([{"turn":1,"text":opening}]),
+    );
+    let data: Value = serde_json::from_str(p.rsplit_once("Dados: ").unwrap().1).unwrap();
+    assert_eq!(p.matches("carta está lacrada").count(), 1);
+    let excerpt = data["earlierObservation"].as_str().unwrap().chars().count();
+    assert!(excerpt <= 600);
+    assert_eq!(
+        excerpt
+            + data["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["text"].as_str().unwrap().chars().count())
+                .sum::<usize>(),
+        9000
+    );
+    assert_eq!(data["history"][2]["text"], "í".repeat(5000));
+}
+
+#[test]
+fn pace_expansion_sentence() {
+    for action in ["Procuro uma padaria", "Vou ao mercado"] {
+        let g = json!({"book":story::sample(false),"at":0,"action":action,"turns":[]});
+        let p = turn::prompt(&g, &Value::Null, &Value::Null, &Value::Null);
+        assert!(p.contains("uma única frase curta em text"));
+        if action.contains("padaria") {
+            assert!(!p.contains("palavras"));
+        }
+    }
+}
