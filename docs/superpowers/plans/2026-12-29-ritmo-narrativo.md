@@ -25,7 +25,7 @@
 4. Resposta truncada não entra no histórico nem gera outra chamada.
 5. Viagem cancelada ou falha não oferece descrição do destino.
 
-### 1. Preferência persistente
+### Task 1: Preferência persistente
 
 **Files:** src/campaigns.rs, src/commands.rs, src/main.rs, src/ai/scene.rs, tests/campaigns.py e tests/manage.py.
 
@@ -37,7 +37,7 @@
 - [ ] Reconstruir servidor e executar python3 tests/campaigns.py e python3 tests/manage.py com sucesso.
 - [ ] Commit das alterações deste passo com mensagem “Persiste estilo por campanha e preserva replay”.
 
-### 2. Ritmo e orçamento
+### Task 2: Ritmo e orçamento
 
 **Files:** criar src/ai/pace.rs, registrar em src/ai.rs. Alterar src/ai/{scene,turn,provider,tests}.rs, compose.yaml, .env.example e README.md.
 
@@ -51,7 +51,7 @@
 - [ ] Rodar cargo test --locked pace e cargo test --locked --bin taverna, exigindo sucesso dos testes habilitados.
 - [ ] Commit “Adapta extensão da cena ao estilo e orçamento”.
 
-### 3. Chegada opcional
+### Task 3: Chegada opcional
 
 **Files:** src/ai/{scene,turn,pace,tests}.rs e tests/scene.py.
 
@@ -63,7 +63,7 @@
 - [ ] Executar cargo test --locked describe_arrival e python3 tests/scene.py com servidor atualizado. Exigir sucesso e nenhuma chamada extra ao confirmar a viagem.
 - [ ] Commit “Oferece descrição opcional no destino”.
 
-### 4. Controles e leitura
+### Task 4: Controles e leitura
 
 **Files:** web/Library.tsx, web/main.tsx, web/Scene.tsx, web/scene.css, web/api.ts e novo web/NarrativeStyle.tsx.
 
