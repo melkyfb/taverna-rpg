@@ -7,11 +7,19 @@ fn key(name: &str) -> String {
         .to_lowercase()
 }
 
+// After opening, a refresh must respect declined presence in legacy scenes.
+fn can_refresh(g: &Value) -> bool {
+    g["turns"].as_array().is_some_and(Vec::is_empty)
+        || memory::present(g).is_some()
+        || memory::candidate(g).is_none()
+}
+
 pub(super) fn appearance_id(g: &Value, source: &str, label: &str) -> Result<usize, &'static str> {
     let label = label.trim();
     let at = g["at"].as_u64().ok_or("invalid")? as usize;
     if g["child"] != false
         || g["book"][4]["places"].get(at).is_none()
+        || !can_refresh(g)
         || !(2..=60).contains(&label.chars().count())
         || label.chars().any(char::is_control)
         || !label.chars().any(char::is_alphabetic)
@@ -115,8 +123,7 @@ pub(super) fn recoverable(g: &Value, t: &Value) -> bool {
         && g["phase"] == "ready"
         && !memory::legacy(g)
         && !progress::locked(g)
-        // Refresh must not reveal residents whose presence was declined in a legacy scene.
-        && (memory::present(g).is_some() || memory::candidate(g).is_none())
+        && can_refresh(g)
         && narration(g, t)
         && ((t.get("origin").is_none() && t.get("kind").is_none())
             || (t["origin"] == "gm"
@@ -156,6 +163,20 @@ mod tests {
             &Value::Null,
         )
         .unwrap()
+    }
+    #[test]
+    fn declined_legacy_presence_stays_private() {
+        let mut g = game();
+        g["present"] = Value::Null;
+        g["turns"] = json!([{"place":"Farol","text":"Uma brisa sopra."}]);
+        g["action"] = json!("Observo");
+        let cast = g["book"][4]["cast"].clone();
+        enter(&mut g, "Ana");
+        assert_eq!(g["book"][4]["cast"], cast);
+        assert!(g["present"].is_null());
+        assert!(memory::present_all(&g).is_empty());
+        assert!(g["turns"][1]["after"].is_null());
+        assert!(!recoverable(&g, &g["turns"][1]));
     }
     #[test]
     fn witnesses_only_after_arrival() {
