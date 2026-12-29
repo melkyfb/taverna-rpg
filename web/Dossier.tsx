@@ -99,14 +99,14 @@ const reasons: Record<string, string> = {
   missing: "Modelo indisponível.",
 };
 export function Dossier({
-  title,
+  config,
   id,
   version,
   refresh,
 }: {
   id: string;
   version: number;
-  title: string;
+  config: import("./Library").Config;
   refresh: () => Promise<void>;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
@@ -227,7 +227,7 @@ export function Dossier({
               )}
               {!doc && !review && (
                 <Scene
-                  title={title}
+                  config={config}
                   shield={
                     <button
                       className="reset"

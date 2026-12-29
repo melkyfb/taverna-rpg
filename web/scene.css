@@ -576,3 +576,8 @@ main:has(.chatLive) > p[role="alert"] {
     margin: 10px;
   }
 }
+
+.narrativeStyle p {
+  font: 14px/1.5 system-ui;
+  margin: 8px 0 14px;
+}

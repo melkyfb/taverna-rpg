@@ -8,7 +8,8 @@ import {
   type ReactNode,
 } from "react";
 import { Formula, Result, type Plan, type Roll } from "./Panels";
-import { api } from "./api";
+import { NarrativeStyle, type Style } from "./NarrativeStyle";
+import { api, saveNarrativeStyle } from "./api";
 import "./scene.css";
 export type Turn = {
   origin?: string;
@@ -24,6 +25,7 @@ export type Turn = {
 };
 type Named = { id: number; name: string };
 type State = {
+  canDescribe: boolean;
   journal?: Book;
   present?: Named;
   people?: Named[];
@@ -119,7 +121,7 @@ export function SceneTurn({
   );
 }
 export function Scene({
-  title,
+  config,
   shield,
   id,
   version,
@@ -129,7 +131,7 @@ export function Scene({
   id: string;
   version: number;
   refresh: () => Promise<void>;
-  title: string;
+  config: import("./Library").Config;
   shield: ReactNode;
   unavailable: boolean;
 }) {
@@ -148,6 +150,7 @@ export function Scene({
   const [error, warn] = useState("");
   const [busy, lock] = useState(false);
   const [retry, again] = useState(0);
+  const [styleStatus, setStyleStatus] = useState<"saved" | "error">();
   const [panel, showPanel] = useState(false);
   const [away, showLatest] = useState(false);
   const log = useRef<HTMLDivElement>(null);
@@ -204,7 +207,16 @@ export function Scene({
     showLatest(false);
   }
   useLayoutEffect(() => {
-    if (!panel) latest();
+    if (panel) return;
+    latest();
+    const thread = log.current;
+    const reply = thread?.querySelector(
+      ":scope > div:last-child .sceneTurn > .message:last-child",
+    );
+    if (thread && reply && reply.clientHeight > thread.clientHeight) {
+      thread.scrollTop +=
+        reply.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+    }
   }, [s?.turns.length, s?.phase, approved, panel]);
   useEffect(() => {
     if (
@@ -215,8 +227,23 @@ export function Scene({
       box.current?.querySelector(".adventurePanel")?.scrollTo(0, 0);
     }
   }, [s?.seq, approved]);
+  async function changeStyle(style: Style) {
+    if (busy) return;
+    lock(true);
+    setStyleStatus(undefined);
+    try {
+      await saveNarrativeStyle(id, version, style);
+      await refresh();
+      setStyleStatus("saved");
+    } catch {
+      setStyleStatus("error");
+    } finally {
+      lock(false);
+    }
+  }
   async function send(kind: string, target?: number, solution?: string) {
     if (!s || busy) return;
+    setStyleStatus(undefined);
     if (suggestions.current) suggestions.current.open = false;
     lock(true);
     warn("");
@@ -285,6 +312,7 @@ export function Scene({
       </p>
     );
   if (!s) return <p>Recuperando a mesa…</p>;
+  const blocked = busy || version !== s.version;
   const phase = s.phase,
     turn = s.turns.at(-1);
   const people = s.people ?? (s.present ? [s.present] : []);
@@ -315,12 +343,21 @@ export function Scene({
                 key={s?.seq}
                 text={t.text}
                 people={people}
-                busy={busy}
+                busy={blocked}
                 onConfirm={(label) => send("introduce", index, label)}
               />
             )
           }
         />
+        {canExplore && s?.canDescribe && index === s.turns.length - 1 && (
+          <button
+            className="reset"
+            disabled={blocked}
+            onClick={() => send("describe")}
+          >
+            Descrever o local · IA
+          </button>
+        )}
       </div>
     );
   }
@@ -348,7 +385,7 @@ export function Scene({
         <div className="chatHeading">
           <div>
             <small>{s.place || turn?.place || "Mesa"}</small>
-            <h2>{title}</h2>
+            <h2>{config.name}</h2>
           </div>
           <button
             className="reset panelSwitch"
@@ -385,7 +422,7 @@ export function Scene({
             Última mensagem ↓
           </button>
         )}
-        <fieldset className="composer" disabled={busy}>
+        <fieldset className="composer" disabled={blocked}>
           {live &&
             (s.journal?.pending || s.journal?.armed || s.journal?.ending) && (
               <button
@@ -635,7 +672,7 @@ export function Scene({
       <fieldset
         className="adventurePanel"
         aria-label="Painel da aventura"
-        disabled={busy}
+        disabled={blocked}
       >
         {s.journal && (
           <Journal
@@ -735,6 +772,27 @@ export function Scene({
         )}
         <details className="tableSettings">
           <summary>Configurações da mesa</summary>
+          <p>Tom · {config.tone}</p>
+          <NarrativeStyle
+            value={config.narrativeStyle}
+            disabled={
+              blocked ||
+              config.audience === "infantil" ||
+              (!first && phase !== "ready") ||
+              !!s.journal?.pending ||
+              !!s.journal?.armed ||
+              !!s.journal?.ending
+            }
+            onChange={changeStyle}
+          />
+          {styleStatus === "saved" && (
+            <p role="status">Estilo salvo para a próxima narração.</p>
+          )}
+          {styleStatus === "error" && (
+            <p role="alert">
+              Não foi possível confirmar o estilo. Atualize a mesa.
+            </p>
+          )}
           {s.vectors.available && !s.journal?.ending && (
             <label className="optin">
               <input
