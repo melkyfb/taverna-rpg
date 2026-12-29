@@ -30,9 +30,14 @@ Proposta para campanhas adultas com IA, inclusive as existentes. Na primeira aut
 
 O Mestre entrega a narração normal e, opcionalmente, uma sequência de identificadores do elenco presente. O servidor fornece nomes e IDs públicos e valida o plano inteiro contra a presença no começo do turno. Não enviar aos agentes instruções privadas do Mestre, objetivos secretos ou o Caderno. Descartar o plano inválido sem perder uma narração válida. Preservar as verificações de repetição e segurança do PR 19 e o ritmo do PR 20.
 
-Cada intervenção usa o modelo de personagem, perfil próprio, memória filtrada pelo ID e local, ação pública do jogador e trechos públicos já aceitos neste turno. Um agente pode discordar do anterior. Respostas curtas de 10 a 60 palavras como meta, no máximo 1500 caracteres, sem comandos, efeitos, novos participantes ou marcação de outro locutor. Não inferir identidade pelo nome. O servidor determina o autor. Não apresentar uma fala como verdade confirmada.
+Cada intervenção usa o modelo de personagem, perfil próprio, memória filtrada pelo ID e local, trecho público da ação do jogador e trechos públicos já aceitos neste turno. Um agente pode discordar do anterior. Respostas curtas de 10 a 60 palavras como meta, no máximo 1500 caracteres, sem comandos, efeitos, novos participantes ou marcação de outro locutor. Não inferir identidade pelo nome. O servidor determina o autor. Não apresentar uma fala como verdade confirmada.
 
-Na cena em grupo, a ação e as falas públicas são ouvidas pelos presentes desde o início, inclusive quem permaneceu em silêncio. Registrar autoria e testemunhas por identificador. Não copiar o histórico privado de um personagem para outro. Não compartilhar conversas dirigidas nem transformar retroativamente turnos antigos em conversas públicas. Manter a narração completa no registro do Mestre. Agentes recebem apenas a parte pública da cena em andamento e o que puderam ouvir.
+Decisões de privacidade propostas após revisão
+
+- O Mestre indica os trechos públicos da ação e da narração em campos separados. Validar como trechos literais dos respectivos textos e aplicar o filtro de segredos. Omitir pensamentos, intenções internas e informações exclusivas do jogador. Na dúvida, não enviar o trecho. Exigir ao menos um trecho público válido para convocar agentes. Nunca enviar a mensagem ou a narração completas por padrão. Na abertura não há ação do jogador.
+- O primeiro agente pode receber esses trechos para gerar a fala, mas só registrar a ação pública na memória de testemunhas quando pelo menos uma fala de personagem for aceita e publicada. Sem plano, sem cota ou com falha da primeira fala, preservar o regime anterior de memória. Se o segundo agente falhar, manter a primeira fala e sua audiência. Não gravar conteúdo provisório nas memórias pesquisáveis.
+
+Na cena em grupo, a parte pública da ação e as falas públicas são ouvidas pelos presentes desde o início, inclusive quem permaneceu em silêncio. Registrar autoria e testemunhas por identificador. Não copiar o histórico privado de um personagem para outro. Não compartilhar conversas dirigidas nem transformar retroativamente turnos antigos em conversas públicas. Manter a narração completa no registro do Mestre. Agentes recebem apenas a parte pública da cena em andamento e o que puderam ouvir.
 
 ## Limite e ordem das chamadas
 
