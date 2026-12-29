@@ -59,14 +59,19 @@ pub fn known(g: &Value) -> Option<Value> {
         .any(|t| t["speaker"] == n["name"] && t["place"] == turn::place(g))
         .then_some(n)
 }
+pub(super) fn refresh(g: &mut Value, turn: &mut Value) {
+    g["present"] = json!(candidate(g));
+    turn["after"] = witnesses(g);
+}
 pub fn record(g: &mut Value, turn: &mut Value) {
     let opening = g["turns"].as_array().unwrap().is_empty();
     let moved = g["effect"]["from"].is_string() && g["effect"]["from"] != turn["place"];
     turn["before"] = witnesses(g);
     if opening || moved {
-        g["present"] = json!(candidate(g));
+        refresh(g, turn);
+    } else {
+        turn["after"] = turn["before"].clone();
     }
-    turn["after"] = witnesses(g);
     turn["from"] = g["effect"]["from"].clone();
     turn["target"] = g["target"].clone();
 }

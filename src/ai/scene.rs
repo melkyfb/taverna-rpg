@@ -120,9 +120,13 @@ impl Game {
         let usage:Value=query_scalar("select jsonb_build_object('tokens',coalesce(sum(coalesce(input,0)::numeric+coalesce(output,0)),0),'partial',count(*) filter(where input is null or output is null)>0) from scene_usage where c=$1").bind(self.c).fetch_one(&mut **t).await.map_err(private)?;
         let started = !g["turns"].as_array().unwrap().is_empty();
         let revealed = !g["roll"].is_null() && g["phase"] != "hidden";
+        let mut turns = g["turns"].clone();
+        for t in turns.as_array_mut().unwrap() {
+            t["recoverable"] = json!(continuity::recoverable(g, t));
+        }
         let vectors = retrieval::status(t, cfg, g).await?;
         Ok(Json(
-            json!({"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"world":started.then(||world::public(g)),"people":memory::present_all(g),"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":g["turns"],"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
+            json!({"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"world":started.then(||world::public(g)),"people":memory::present_all(g),"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":turns,"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
         ))
     }
     fn transition(&mut self, a: &Cmd) -> Result<bool, S> {
@@ -145,6 +149,10 @@ impl Game {
         }
         match (g["phase"].as_str().unwrap(), a.kind.as_str()) {
             ("idle", "open") => g["action"] = json!(""),
+            ("ready", "introduce") => {
+                continuity::recover(g, a.target.ok_or(BAD)?, &a.text)?;
+                return Ok(false);
+            }
             ("ready", "talk") if !a.text.trim().is_empty() && a.text.chars().count() <= 2000 => {
                 let target = a.target.ok_or(BAD)?;
                 if !memory::present_all(g).iter().any(|v| v["id"] == target) {
@@ -228,7 +236,7 @@ async fn send(
         || cfg.error.is_some()
         || !matches!(
             a.kind.as_str(),
-            "act" | "talk" | "advance" | "solve" | "recover" | "intervene"
+            "act" | "talk" | "introduce" | "advance" | "solve" | "recover" | "intervene"
         ) && !a.text.is_empty()
     {
         return Err(BAD);
@@ -324,6 +332,9 @@ async fn resolve(
     };
     if let Err(reason) = response.and_then(|r| turn::accept(&mut game.g, r, &game.sheet)) {
         game.g["phase"] = json!("paused");
+        if reason == "repeated" {
+            game.g["repeated"] = json!(true);
+        }
         game.g["failure"] = json!(reason);
     }
     let (mut t, _) = commands::locked(&p, game.c, who).await?;

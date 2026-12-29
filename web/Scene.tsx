@@ -1,9 +1,11 @@
+import { RecoverPerson } from "./RecoverPerson";
 import { Journal, type Book } from "./Journal";
 import { useState, useEffect, useRef } from "react";
 import { Formula, Result, type Plan, type Roll } from "./Panels";
 import { api } from "./api";
 import "./scene.css";
 export type Turn = {
+  recoverable?: boolean;
   place: string;
   action: string;
   text: string;
@@ -151,8 +153,15 @@ export function Scene({
         text:
           solution ?? (kind === "act" || kind === "talk" ? text.trim() : ""),
       });
-      write("");
-      address(undefined);
+      if (kind !== "introduce") write("");
+      const stillPresent = next.people ?? (next.present ? [next.present] : []);
+      address(
+        kind === "introduce" &&
+          talk &&
+          stillPresent.some((person) => person.id === talk.id)
+          ? { target: talk.id, seq: next.seq, campaign: id }
+          : undefined,
+      );
       question(false);
       pick("");
       set(next);
@@ -194,13 +203,29 @@ export function Scene({
       ? people.find((person) => person.id === recipient.target)
       : undefined;
   const world = s.world;
-  const canTravel =
+  const canExplore =
     approved &&
     phase === "ready" &&
     !s.legacy &&
     !s.journal?.pending &&
     !s.journal?.armed &&
     !s.journal?.ending;
+  function renderTurn(t: Turn, index: number) {
+    return (
+      <div key={index}>
+        <SceneTurn turn={t} />
+        {canExplore && t.recoverable && (
+          <RecoverPerson
+            key={s?.seq}
+            text={t.text}
+            people={people}
+            busy={busy}
+            onConfirm={(label) => send("introduce", index, label)}
+          />
+        )}
+      </div>
+    );
+  }
   const first = phase === "idle",
     mock = s.mode === "mock";
   return (
@@ -208,12 +233,10 @@ export function Scene({
       {s.turns.length > 1 && (
         <details>
           <summary>Turnos anteriores · {s.turns.length - 1}</summary>
-          {s.turns.slice(0, -1).map((t, i) => (
-            <SceneTurn key={i} turn={t} />
-          ))}
+          {s.turns.slice(0, -1).map(renderTurn)}
         </details>
       )}
-      {turn && <SceneTurn turn={turn} />}
+      {turn && renderTurn(turn, s.turns.length - 1)}
       {people.length > 0 && (
         <p>
           <small>
@@ -245,7 +268,7 @@ export function Scene({
                 <small>Saídas daqui</small>
                 <div className="choices">
                   {world.exits.map((exit) =>
-                    canTravel && exit.name ? (
+                    canExplore && exit.name ? (
                       <button
                         key={exit.id}
                         className="reset"
@@ -475,11 +498,13 @@ export function Scene({
                   {s.roll ? "Manter resultado sem narração" : "Cancelar ação"}
                 </button>
                 <p>
-                  {s.failure === "quota"
-                    ? "Cota esgotada. Retome após 00h UTC."
-                    : s.failure === "invalid" || s.failure === "malformed"
-                      ? "Resposta incompatível com a cena."
-                      : "Narração interrompida."}{" "}
+                  {s.failure === "repeated"
+                    ? "O Mestre repetiu a narração. Sua ação está em pausa. Retomar pode consumir mais uma chamada da cota."
+                    : s.failure === "quota"
+                      ? "Cota esgotada. Retome após 00h UTC."
+                      : s.failure === "invalid" || s.failure === "malformed"
+                        ? "Resposta incompatível com a cena."
+                        : "Narração interrompida."}{" "}
                   A retomada preserva os dados e pode gerar nova cobrança.
                 </p>
                 <button onClick={() => send("resume")}>Retomar narração</button>
