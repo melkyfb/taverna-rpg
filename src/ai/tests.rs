@@ -1399,3 +1399,75 @@ fn repetition_window_and_similarity() {
         .push(json!({"place":"Farol","from":"Praia","kind":"result"}));
     assert!(!continuity::repeated(&g, "Três"));
 }
+#[test]
+fn sensory_focus() {
+    assert_eq!(
+        turn::intent(&json!({"action":"Sigo o cheiro de canela"})),
+        "look"
+    );
+    assert_eq!(turn::intent(&json!({"action":"Sigo até a praça"})), "move");
+    let mut g = json!({"book":story::sample(false),"at":0,"present":0,"turns":[],"found":[],"child":false,"action":"Sigo o cheiro de canela"});
+    for text in [
+        "A chuva cai. Uma lanterna brilha perto da janela. Cheiro de canela.",
+        "A janela treme com a chuva e a lanterna pisca. Há canela no ar.",
+    ] {
+        let t = json!({"place":turn::place(&g),"text":text,"kind":"look","origin":"gm","action":"Olho"});
+        g["turns"].as_array_mut().unwrap().push(t);
+    }
+    let p = turn::prompt(
+        &g,
+        &json!({}),
+        &json!({}),
+        &json!([{"turn":2,"text":"cópia recente"},{"turn":1,"text":"outra cópia"}]),
+    );
+    assert!(!p.contains("cópia"));
+    assert!(p.contains("origem"));
+    let reply = |s: &str| json!({"kind":"look","text":s,"risk":false});
+    assert_eq!(
+        turn::accept(
+            &mut g,
+            reply("A lanterna balança, a canela perfuma o ar e a chuva escorre pela janela."),
+            &Value::Null
+        )
+        .err(),
+        Some("repeated")
+    );
+    assert!(
+        turn::accept(
+            &mut g,
+            reply("A canela vem do forno sob a janela. A lanterna apaga com a chuva."),
+            &Value::Null
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn object_evidence_is_local_and_from_narrator() {
+    let mut g = json!({"book":story::sample(false),"at":0,"present":0,"turns":[],"found":[],"child":false,"action":"Abro o cofre"});
+    let place = turn::place(&g);
+    g["turns"] = json!([
+        {"place":place,"origin":"gm","text":"O cofre tem um lacre."},
+        {"place":place,"origin":"npc","speaker":"Eva","text":"O cofre está vazio."},
+        {"place":place,"action":"Destruo o cofre","text":"Nada acontece."}
+    ]);
+    for _ in 0..6 {
+        g["turns"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"place":place,"text":"Silêncio."}));
+    }
+    let prompt = |g: &Value| {
+        turn::prompt(
+            g,
+            &json!({}),
+            &json!({}),
+            &json!([{"turn":2,"text":"Lembrança antiga"}]),
+        )
+    };
+    let p = prompt(&g);
+    assert!(p.contains("lacre") && p.contains("Lembrança antiga"));
+    assert!(!p.contains("vazio") && !p.contains("Destruo"));
+    g["turns"][3]["kind"] = json!("move");
+    assert!(!prompt(&g).contains("lacre"));
+}
