@@ -37,7 +37,7 @@ pub(super) struct Game {
 impl Game {
     pub(super) async fn load(t: &mut Tx<'_>, c: Id, cfg: &Config) -> Result<Self, S> {
         let mock = cfg.mode == "mock";
-        let (book,serial,sheet,config):(Value,i64,Value,Value)=query_as("select d.parts,d.serial,s.body,m.config from campaigns m join sheets s on s.c=m.id join dossiers d on d.c=m.id where m.id=$1 and d.mock=$2 and d.state=$3 and not ($2 and exists(select 1 from dossiers where c=$1 and state='ready'))").bind(c).bind(mock).bind(if mock{"preview"}else{"ready"}).fetch_optional(&mut **t).await.map_err(private)?.ok_or(BAD)?;
+        let (book,serial,sheet,mut config):(Value,i64,Value,Value)=query_as("select d.parts,d.serial,s.body,m.config from campaigns m join sheets s on s.c=m.id join dossiers d on d.c=m.id where m.id=$1 and d.mock=$2 and d.state=$3 and not ($2 and exists(select 1 from dossiers where c=$1 and state='ready'))").bind(c).bind(mock).bind(if mock{"preview"}else{"ready"}).fetch_optional(&mut **t).await.map_err(private)?.ok_or(BAD)?;
         let row:Option<(i64,Value,bool)>=query_as("select seq,game,coalesce(expires<=clock_timestamp() or revision<>$3,false) from scenes where c=$1 and mock=$2 for update").bind(c).bind(mock).bind(cfg.revision).fetch_optional(&mut **t).await.map_err(private)?;
         let (seq,mut g,expired)=row.unwrap_or_else(||(0,json!({"book":book,"serial":serial,"phase":"idle","child":config["audience"]=="infantil","at":0,"found":[],"turns":[]}),false));
         if expired && g["phase"] == "running" {
@@ -50,6 +50,10 @@ impl Game {
                 .execute(&mut **t)
                 .await
                 .map_err(private)?;
+        }
+        // Resolve legacy preferences only in the in-memory scene.
+        if config["narrativeStyle"].is_null() {
+            config["narrativeStyle"] = json!(crate::campaigns::NarrativeStyle::default());
         }
         memory::sync_party(&mut g, &config);
         progress::init(&mut g, &sheet["gold"]);

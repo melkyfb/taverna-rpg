@@ -13,11 +13,25 @@ pub struct Preview {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Action {
-    Participant { person: campaigns::Person },
-    Sheet { sheet: Sheet },
-    Quick { sides: i32 },
-    Prepare { options: Options },
-    Reveal { roll: Id },
+    #[serde(rename = "narrative_style")]
+    NarrativeStyle {
+        style: campaigns::NarrativeStyle,
+    },
+    Participant {
+        person: campaigns::Person,
+    },
+    Sheet {
+        sheet: Sheet,
+    },
+    Quick {
+        sides: i32,
+    },
+    Prepare {
+        options: Options,
+    },
+    Reveal {
+        roll: Id,
+    },
 }
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -134,6 +148,12 @@ pub async fn apply(
         .await
         .map_err(db)?;
     let (kind, response) = match action {
+        Action::NarrativeStyle { style } => {
+            if config.is_none() {
+                return Err(INVALID);
+            }
+            ("narrative_style", json!({"style":style}))
+        }
         Action::Participant { mut person } => {
             if config.is_none() {
                 return Err(INVALID);
@@ -195,7 +215,9 @@ pub async fn apply(
             ("roll", result)
         }
     };
-    if let Some(mut cfg) = config.filter(|_| matches!(kind, "participant" | "sheet")) {
+    if let Some(mut cfg) =
+        config.filter(|_| matches!(kind, "participant" | "sheet" | "narrative_style"))
+    {
         campaigns::project(&mut cfg, kind, &response)?;
         query("update campaigns set config=$2 where id=$1")
             .bind(c)
