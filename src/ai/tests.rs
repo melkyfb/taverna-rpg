@@ -1594,7 +1594,10 @@ async fn pace_truncated() {
 
 #[test]
 fn pace_observation_suffix() {
-    let opening = format!("{} A carta está lacrada na mesa.", "á".repeat(5500));
+    let opening = format!(
+        "A carta está lacrada. {} Agora a carta está aberta na mesa.",
+        "á".repeat(5500)
+    );
     let turn = |text: &str| json!({"place":"Farol","kind":"look","origin":"gm","text":text});
     let g = json!({"book":story::sample(false),"at":0,"action":"Abro a carta","turns":[turn(&opening),turn(&"é".repeat(5000)),turn(&"í".repeat(5000))]});
     let p = turn::prompt(
@@ -1604,7 +1607,7 @@ fn pace_observation_suffix() {
         &json!([{"turn":1,"text":opening}]),
     );
     let data: Value = serde_json::from_str(p.rsplit_once("Dados: ").unwrap().1).unwrap();
-    assert_eq!(p.matches("carta está lacrada").count(), 1);
+    assert_eq!(p.matches("carta está aberta").count(), 1);
     let excerpt = data["earlierObservation"].as_str().unwrap().chars().count();
     assert!(excerpt <= 600);
     assert_eq!(
