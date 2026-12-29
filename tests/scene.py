@@ -49,3 +49,15 @@ assert state()==s
 assert send("act","Caminhar")["place"]!=s["place"]
 assert original==m.state()==t.call(m.p+"/replay")
 print("OK cena, diálogo, pistas, movimento, rolagem, retomada, isolamento")
+
+if __name__ == "__main__":
+    before = state()
+    travel = body("travel") | dict(target=s["world"]["at"])
+    arrived = t.call(p, travel)
+    assert arrived["phase"] == "ready" and arrived["place"] == s["place"]
+    assert arrived["seq"] == before["seq"] + 1
+    assert arrived["usage"] == before["usage"]
+    assert arrived["canDescribe"] is False  # Simulação não oferece IA.
+    t.call(p, travel)
+    t.call(p, body("describe"), 409)
+    assert state() == arrived

@@ -131,10 +131,30 @@ impl Game {
         }
         let vectors = retrieval::status(t, cfg, g).await?;
         Ok(Json(
-            json!({"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"world":started.then(||world::public(g)),"people":memory::present_all(g),"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":turns,"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
+            json!({"canDescribe":self.can_describe(),"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"world":started.then(||world::public(g)),"people":memory::present_all(g),"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":turns,"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
         ))
     }
+    fn can_describe(&self) -> bool {
+        let g = &self.g;
+        !self.mock
+            && g["child"] == false
+            && g["phase"] == "ready"
+            && !progress::locked(g)
+            && !memory::legacy(g)
+            && g["turns"]
+                .as_array()
+                .and_then(|ts| ts.last())
+                .is_some_and(|t| {
+                    t["kind"] == "move"
+                        && t["localTravel"] == true
+                        && t["roll"].is_null()
+                        && t["from"].is_string()
+                        && t["from"] != t["place"]
+                        && t["place"] == turn::place(g)
+                })
+    }
     fn transition(&mut self, a: &Cmd) -> Result<bool, S> {
+        let describe = a.kind == "describe" && a.target.is_none() && self.can_describe();
         let g = &mut self.g;
         if memory::legacy(g) {
             if a.kind != "presence" {
@@ -154,6 +174,10 @@ impl Game {
         }
         match (g["phase"].as_str().unwrap(), a.kind.as_str()) {
             ("idle", "open") => g["action"] = json!(""),
+            ("ready", "describe") if describe => {
+                g["describe"] = json!(true);
+                g["action"] = json!("Descrever o local");
+            }
             ("ready", "introduce") => {
                 continuity::recover(g, a.target.ok_or(BAD)?, &a.text)?;
                 return Ok(false);
@@ -377,4 +401,87 @@ async fn resolve(
         game.save(&mut t, &cfg, None, publish).await?
     }
     t.commit().await.map_err(private)
+}
+
+#[test]
+fn describe_arrival() {
+    let mut g =
+        json!({"book":story::sample(false),"child":false,"at":0,"found":[],"turns":[],"action":""});
+    turn::accept(
+        &mut g,
+        json!({"kind":"look","text":"A luz do farol pisca."}),
+        &Value::Null,
+    )
+    .unwrap();
+    progress::init(&mut g, &json!(10));
+    g["action"] = json!("Procuro uma padaria");
+    turn::accept(&mut g,json!({"kind":"look","text":"Ali.","expansion":{"place":"Padaria da Vila","people":[{"name":"Ana","profile":"Padeira da vila","motive":"Manter a loja aberta"}]}}),&Value::Null).unwrap();
+    let mut game = Game {
+        c: Id::new_v4(),
+        mock: false,
+        seq: 0,
+        g,
+        sheet: Value::Null,
+        config: Value::Null,
+    };
+    let cmd = |kind: &str, target: Option<usize>| Cmd {
+        id: Id::new_v4(),
+        revision: Id::new_v4(),
+        version: 0,
+        seq: 0,
+        kind: kind.into(),
+        text: String::new(),
+        confirmed: true,
+        target,
+        embed: false,
+    };
+    let describe = cmd("describe", None);
+    assert_eq!(game.transition(&describe), Err(BAD));
+    game.g["phase"] = json!("test");
+    game.g["proposal"] = json!({"kind":"move"});
+    assert_eq!(game.transition(&cmd("cancel", None)), Ok(false));
+    assert!(!game.can_describe());
+    for outcome in ["Falha", "Sucesso"] {
+        let before = game.g.clone();
+        game.g["phase"] = json!("hidden");
+        game.g["roll"] = json!({"outcome":outcome});
+        game.g["proposal"] = json!({"kind":"move"});
+        assert_eq!(game.transition(&cmd("reveal", None)), Ok(true));
+        turn::accept(
+            &mut game.g,
+            json!({"kind":"look","text":"A poeira baixa."}),
+            &game.sheet,
+        )
+        .unwrap();
+        assert!(!game.can_describe());
+        game.g = before;
+    }
+    let effects = |g: &Value| json!([g["at"], g["journal"], g["found"], g["clock"]]);
+    for (to, words, text) in [
+        (2, (150, 350), "O cheiro de pão vem do forno."),
+        (0, (100, 200), "A maré cobriu os degraus da entrada."),
+    ] {
+        assert_eq!(game.transition(&cmd("travel", Some(to))), Ok(false));
+        assert!(game.can_describe());
+        let before = effects(&game.g);
+        assert_eq!(game.transition(&describe), Ok(true));
+        assert_eq!(game.transition(&describe), Err(BAD));
+        assert_eq!(pace::select(&game.g, &game.config, 4096).words, words);
+        for bad in [
+            json!({"kind":"move"}),
+            json!({"kind":"look","risk":true}),
+            json!({"kind":"look","appearance":"Ana"}),
+            json!({"kind":"look","expansion":{}}),
+        ] {
+            let mut reply = bad;
+            reply["text"] = json!(text);
+            assert!(turn::accept(&mut game.g, reply, &game.sheet).is_err());
+        }
+        game.g["phase"] = json!("paused");
+        assert_eq!(game.transition(&cmd("resume", None)), Ok(true));
+        turn::accept(&mut game.g, json!({"kind":"look","text":text}), &game.sheet).unwrap();
+        progress::sync(&mut game.g);
+        assert_eq!(effects(&game.g), before);
+        assert_eq!(game.transition(&describe), Err(BAD));
+    }
 }
