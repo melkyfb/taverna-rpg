@@ -129,6 +129,12 @@ Por padrão, `MESA_DAILY_LIMIT=50` limita tentativas reais por instalação e di
 
 Em ambiente descartável com `AI_MODE=mock`, rode `python3 -B tests/scene.py` para verificar a mesa. O teste Rust `scene_recovery` usa um servidor HTTP de loopback e o PostgreSQL descartável de `TEST_DATABASE_URL`.
 
+## Conversa na mesa
+
+Escolha **Mestre** para agir ou selecione um personagem no campo **Para**. A resposta aparece no mesmo chat. No computador, Enter envia e Shift+Enter quebra a linha. O menu **Sugestões** preenche uma ação para revisar antes do envio. O painel à direita reúne o diário, o inventário, os interlocutores e os caminhos. No celular, abra **Aventura** para consultar o painel.
+
+Participantes cadastrados como **Companheiro** acompanham o protagonista nas viagens e usam o modelo de NPC quando recebem uma mensagem. Cada um tem memória própria. Jogadores locais não são interpretados automaticamente pela IA. Só o destinatário escolhido responde. Depois de conversar com alguém, selecione **Mestre** para voltar a agir. No simulador, as respostas são locais.
+
 ## Recuperar um personagem
 
 Em partidas adultas, o Mestre pode apresentar automaticamente uma pessoa na abertura ou em uma observação simples. Na simulação, experimente “Observo a viajante de capa verde”. Se alguém presente ficou sem botão de conversa, siga estes passos.

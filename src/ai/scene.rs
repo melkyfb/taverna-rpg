@@ -51,6 +51,7 @@ impl Game {
                 .await
                 .map_err(private)?;
         }
+        memory::sync_party(&mut g, &config);
         progress::init(&mut g, &sheet["gold"]);
         if !mock && !g["journal"].is_null() {
             g["journal"]["gold"] = sheet["gold"].clone()

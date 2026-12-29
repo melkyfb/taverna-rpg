@@ -1,10 +1,17 @@
 import { RecoverPerson } from "./RecoverPerson";
 import { Journal, type Book } from "./Journal";
-import { useState, useEffect, useRef } from "react";
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 import { Formula, Result, type Plan, type Roll } from "./Panels";
 import { api } from "./api";
 import "./scene.css";
 export type Turn = {
+  origin?: string;
   recoverable?: boolean;
   place: string;
   action: string;
@@ -57,28 +64,63 @@ type State = {
 };
 const embeddingConsent = new Map<string, string>();
 const consent = new Map<string, string>();
-export function SceneTurn({ turn: t }: { turn: Turn }) {
+function Message({
+  name,
+  player = false,
+  children,
+}: {
+  name: string;
+  player?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className={player ? "message own" : "message"}>
+      {!player && (
+        <span
+          className={name === "Mestre" ? "avatar gm" : "avatar"}
+          aria-hidden="true"
+        >
+          {name === "Mestre" ? "✦" : name.slice(0, 1).toUpperCase()}
+        </span>
+      )}
+      <div className="messageBody">
+        <small>{name}</small>
+        {children}
+      </div>
+    </div>
+  );
+}
+export function SceneTurn({
+  turn: t,
+  tools,
+}: {
+  turn: Turn;
+  tools?: ReactNode;
+}) {
   return (
     <article className="sceneTurn">
       {t.action && (
-        <p className="player">
-          <small>Você</small> {t.action}
-        </p>
+        <Message name={t.speaker ? "Você → " + t.speaker : "Você"} player>
+          <p>{t.action}</p>
+        </Message>
       )}
       {t.roll && <Result roll={t.roll} />}
-      <small>{t.place}</small>
-      <h3>{t.speaker || "Mestre"}</h3>
-      <p>{t.text}</p>
-      {t.note && (
-        <p>
-          <em>{t.note}</em>
-        </p>
-      )}
-      {t.clue && <p className="clue">Pista encontrada · {t.clue}</p>}
+      <Message name={t.speaker || (t.origin === "system" ? "Mesa" : "Mestre")}>
+        {tools}
+        <p>{t.text}</p>
+        {t.note && (
+          <p>
+            <em>{t.note}</em>
+          </p>
+        )}
+        {t.clue && <p className="clue">Pista encontrada · {t.clue}</p>}
+      </Message>
     </article>
   );
 }
 export function Scene({
+  title,
+  shield,
   id,
   version,
   refresh,
@@ -87,6 +129,8 @@ export function Scene({
   id: string;
   version: number;
   refresh: () => Promise<void>;
+  title: string;
+  shield: ReactNode;
   unavailable: boolean;
 }) {
   const path = "/" + id + "/scene";
@@ -104,6 +148,10 @@ export function Scene({
   const [error, warn] = useState("");
   const [busy, lock] = useState(false);
   const [retry, again] = useState(0);
+  const [panel, showPanel] = useState(false);
+  const [away, showLatest] = useState(false);
+  const log = useRef<HTMLDivElement>(null);
+  const suggestions = useRef<HTMLDetailsElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -117,6 +165,19 @@ export function Scene({
         if (v.version !== version) {
           await refresh();
           return;
+        }
+        if (v.phase === "ready" && v.turns.at(-1)?.speaker) {
+          address((previous) =>
+            previous?.campaign === id &&
+            previous.seq + 1 === v.seq &&
+            v.people?.some(
+              (person) =>
+                person.id === previous.target &&
+                person.name === v.turns.at(-1)?.speaker,
+            )
+              ? { ...previous, seq: v.seq }
+              : previous,
+          );
         }
         set(v);
         if (v.phase === "running") timer = window.setTimeout(read, 550);
@@ -136,8 +197,27 @@ export function Scene({
       else box.current?.focus({ preventScroll: true });
     }
   }, [s?.seq]);
+  const approved = !!s && consent.get(id) === s.revision;
+  function latest() {
+    const node = log.current;
+    if (node) node.scrollTop = node.scrollHeight;
+    showLatest(false);
+  }
+  useLayoutEffect(() => {
+    if (!panel) latest();
+  }, [s?.turns.length, s?.phase, approved, panel]);
+  useEffect(() => {
+    if (
+      (approved && (s?.journal?.pending || s?.journal?.armed)) ||
+      s?.journal?.ending
+    ) {
+      showPanel(true);
+      box.current?.querySelector(".adventurePanel")?.scrollTo(0, 0);
+    }
+  }, [s?.seq, approved]);
   async function send(kind: string, target?: number, solution?: string) {
     if (!s || busy) return;
+    if (suggestions.current) suggestions.current.open = false;
     lock(true);
     warn("");
     try {
@@ -153,10 +233,16 @@ export function Scene({
         text:
           solution ?? (kind === "act" || kind === "talk" ? text.trim() : ""),
       });
-      if (kind !== "introduce") write("");
+      if (kind === "act" || kind === "talk") write("");
+      if (
+        !next.journal?.pending &&
+        !next.journal?.armed &&
+        !next.journal?.ending
+      )
+        showPanel(false);
       const stillPresent = next.people ?? (next.present ? [next.present] : []);
       address(
-        kind === "introduce" &&
+        (kind === "introduce" || kind === "talk") &&
           talk &&
           stillPresent.some((person) => person.id === talk.id)
           ? { target: talk.id, seq: next.seq, campaign: id }
@@ -173,7 +259,12 @@ export function Scene({
     }
   }
   if (unavailable)
-    return <p>Confira o modelo real no painel de IA para acessar a partida.</p>;
+    return (
+      <>
+        <p>Confira o modelo real no painel de IA para acessar a partida.</p>
+        {shield}
+      </>
+    );
   if (error)
     return (
       <p role="alert">
@@ -195,8 +286,7 @@ export function Scene({
     );
   if (!s) return <p>Recuperando a mesa…</p>;
   const phase = s.phase,
-    turn = s.turns.at(-1),
-    approved = consent.get(id) === s.revision;
+    turn = s.turns.at(-1);
   const people = s.people ?? (s.present ? [s.present] : []);
   const talk =
     recipient?.campaign === id && recipient.seq === s.seq
@@ -213,41 +303,396 @@ export function Scene({
   function renderTurn(t: Turn, index: number) {
     return (
       <div key={index}>
-        <SceneTurn turn={t} />
-        {canExplore && t.recoverable && (
-          <RecoverPerson
-            key={s?.seq}
-            text={t.text}
-            people={people}
-            busy={busy}
-            onConfirm={(label) => send("introduce", index, label)}
-          />
+        {(index === 0 || t.place !== s!.turns[index - 1].place) && (
+          <div className="arrival">{t.place}</div>
         )}
+        <SceneTurn
+          turn={t}
+          tools={
+            canExplore &&
+            t.recoverable && (
+              <RecoverPerson
+                key={s?.seq}
+                text={t.text}
+                people={people}
+                busy={busy}
+                onConfirm={(label) => send("introduce", index, label)}
+              />
+            )
+          }
+        />
       </div>
     );
   }
   const first = phase === "idle",
     mock = s.mode === "mock";
+  const live = !first;
+  function choose(value: string) {
+    address(
+      value === ""
+        ? undefined
+        : { target: Number(value), seq: s!.seq, campaign: id },
+    );
+    pick("");
+    question(false);
+    input.current?.focus({ preventScroll: true });
+  }
   return (
-    <div className="scene" tabIndex={-1} ref={box}>
-      {s.turns.length > 1 && (
-        <details>
-          <summary>Turnos anteriores · {s.turns.length - 1}</summary>
-          {s.turns.slice(0, -1).map(renderTurn)}
-        </details>
+    <div
+      className={live ? "scene chatLive" : "scene"}
+      data-panel={panel}
+      tabIndex={-1}
+      ref={box}
+    >
+      {live && (
+        <div className="chatHeading">
+          <div>
+            <small>{s.place || turn?.place || "Mesa"}</small>
+            <h2>{title}</h2>
+          </div>
+          <button
+            className="reset panelSwitch"
+            onClick={() => showPanel(!panel)}
+          >
+            {panel ? "Voltar ao chat" : "Aventura"}
+          </button>
+        </div>
       )}
-      {turn && renderTurn(turn, s.turns.length - 1)}
-      {people.length > 0 && (
-        <p>
-          <small>
-            Em cena · {people.map((person) => person.name).join(" e ")}
-          </small>
-        </p>
-      )}
-      <fieldset disabled={busy}>
+      <div className="chatColumn">
+        {live && (
+          <div
+            className="thread"
+            role="log"
+            aria-label="Conversa da aventura"
+            ref={log}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              showLatest(
+                el.scrollHeight - el.scrollTop - el.clientHeight > 100,
+              );
+            }}
+          >
+            {s.turns.map(renderTurn)}
+            {s.action && phase !== "ready" && (
+              <Message name="Você" player>
+                <p>{s.action}</p>
+              </Message>
+            )}
+          </div>
+        )}
+        {live && away && (
+          <button className="jump reset" onClick={latest}>
+            Última mensagem ↓
+          </button>
+        )}
+        <fieldset className="composer" disabled={busy}>
+          {live &&
+            (s.journal?.pending || s.journal?.armed || s.journal?.ending) && (
+              <button
+                className="reset panelSwitch"
+                onClick={() => showPanel(true)}
+              >
+                Ver diário
+              </button>
+            )}
+          {s.journal?.ending ? null : !approved || first ? (
+            first && !review ? (
+              <button onClick={() => ask(true)}>Iniciar aventura</button>
+            ) : (
+              <>
+                <h3>
+                  {s.mode} · Mestre {s.model} · NPC {s.npcModel}
+                </h3>
+                <p>
+                  {mock
+                    ? "Simulação isolada, sem chamadas de rede."
+                    : "O Mestre recebe dados da campanha, ficha relevante, cena, ação, até seis turnos e lembranças públicas. Cada personagem ou companheiro recebe seu perfil, local, a mensagem dirigida a ele e suas lembranças autorizadas. Pode haver processamento por terceiros e cobrança por abertura, ação, resultado e retomada. Cada envio autoriza uma geração de até " +
+                      s.cap +
+                      " tokens de saída. A autorização termina ao recarregar."}
+                </p>
+                <p>
+                  A partida usa a revisão {s.serial} do dossiê. Edições
+                  posteriores ficam fora desta partida.
+                </p>
+                <button
+                  onClick={() => {
+                    consent.set(id, s.revision);
+                    ask(false);
+                    if (first) void send("open");
+                    else {
+                      showPanel(false);
+                      again((x) => x + 1);
+                    }
+                  }}
+                >
+                  {first ? "Confirmar e iniciar" : "Continuar partida"}
+                </button>
+                {first && (
+                  <button className="reset" onClick={() => ask(false)}>
+                    Voltar
+                  </button>
+                )}
+              </>
+            )
+          ) : s.legacy ? (
+            <>
+              <p>
+                Esta cena antiga não registrou testemunhas. Confirme quem está
+                presente a partir de agora.
+              </p>
+              {s.candidate && (
+                <button onClick={() => send("presence", s.candidate?.id)}>
+                  Confirmar presença de {s.candidate.name}
+                </button>
+              )}
+              <button onClick={() => send("presence")}>Continuar a sós</button>
+            </>
+          ) : phase === "ready" &&
+            (s.journal?.pending || s.journal?.armed) ? null : phase ===
+              "ready" && turn ? (
+            <>
+              <div className="writeBar">
+                <label>
+                  Para{" "}
+                  <select
+                    aria-label="Destinatário"
+                    value={talk?.id ?? ""}
+                    onChange={(e) => choose(e.target.value)}
+                  >
+                    <option value="">Mestre</option>
+                    {people.map((who) => (
+                      <option key={who.id} value={who.id}>
+                        {who.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!talk && (
+                  <details ref={suggestions} className="quick">
+                    <summary>Sugestões</summary>
+                    <div className="choices">
+                      {turn.options
+                        .filter((o) => !talk && o !== "Conversar")
+                        .map((o) => (
+                          <button
+                            key={o}
+                            className="reset"
+                            aria-pressed={choice === o}
+                            onClick={() => {
+                              address(undefined);
+                              question(false);
+                              write(o);
+                              if (suggestions.current)
+                                suggestions.current.open = false;
+                              pick(o);
+                              input.current?.focus();
+                            }}
+                          >
+                            {o}
+                          </button>
+                        ))}
+                    </div>
+                  </details>
+                )}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (busy || !text.trim() || (recipient && !talk)) return;
+                  if (
+                    !talk &&
+                    people.length > 0 &&
+                    !check &&
+                    /\bpergunto\b|^o que voc[eê](?:\s|[?!]|$)|^(eu )?(digo|falo|pergunto|conversar|perguntar|falar|conto|contar|["“])/i.test(
+                      text.trim(),
+                    )
+                  ) {
+                    question(true);
+                    return;
+                  }
+                  void send(talk ? "talk" : "act", talk?.id);
+                }}
+              >
+                <textarea
+                  ref={input}
+                  rows={2}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing &&
+                      !window.matchMedia("(pointer: coarse)").matches
+                    ) {
+                      e.preventDefault();
+                      e.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                  aria-label="Sua ação"
+                  placeholder={
+                    talk
+                      ? "Escreva para " + talk.name + "…"
+                      : "O que você faz ou diz?"
+                  }
+                  maxLength={2000}
+                  value={text}
+                  onChange={(e) => {
+                    question(false);
+                    write(e.target.value);
+                    pick("");
+                  }}
+                />
+                <button
+                  className="sendChat"
+                  title="Enviar mensagem"
+                  disabled={busy || !text.trim() || (!!recipient && !talk)}
+                >
+                  {check ? (
+                    "Enviar como ação"
+                  ) : (
+                    <>
+                      <span aria-hidden="true">↑</span>
+                      <span className="sr">Enviar</span>
+                    </>
+                  )}
+                </button>
+              </form>
+              {check && (
+                <p role="alert">
+                  Parece uma fala. Selecione{" "}
+                  {people.length === 1
+                    ? "Falar com " + people[0].name
+                    : "um personagem"}{" "}
+                  para enviar ao personagem ou confirme como ação do Mestre.
+                </p>
+              )}
+            </>
+          ) : (
+            <div role="status">
+              {s.roll && (
+                <>
+                  <Result roll={s.roll} />
+                  <p>
+                    {s.place} · {s.note}
+                  </p>
+                  {s.clue && <p>Pista encontrada · {s.clue}</p>}
+                </>
+              )}
+              {phase === "running" && <p>Aguardando resposta…</p>}
+              {phase === "paused" && (
+                <>
+                  <button
+                    className="reset"
+                    onClick={() => send(s.roll ? "settle" : "cancel")}
+                  >
+                    {s.roll ? "Manter resultado sem narração" : "Cancelar ação"}
+                  </button>
+                  <p>
+                    {s.failure === "repeated"
+                      ? "O Mestre repetiu a narração. Sua ação está em pausa. Retomar pode consumir mais uma chamada da cota."
+                      : s.failure === "quota"
+                        ? "Cota esgotada. Retome após 00h UTC."
+                        : s.failure === "invalid" || s.failure === "malformed"
+                          ? "Resposta incompatível com a cena."
+                          : "Narração interrompida."}{" "}
+                    A retomada preserva os dados e pode gerar nova cobrança.
+                  </p>
+                  <button onClick={() => send("resume")}>
+                    Retomar narração
+                  </button>
+                </>
+              )}
+              {phase === "test" && s.plan && (
+                <>
+                  <p>{s.reason}</p>
+                  <Formula plan={s.plan} />
+                  <p>
+                    Sucesso permite {s.investigate ? "investigar" : "avançar"}.
+                    Uma falha mantém a posição. Custos e críticos podem mudar a
+                    narração.
+                  </p>
+                  <button onClick={() => send("roll")}>Rolar dados</button>
+                </>
+              )}
+              {phase === "confirm" && (
+                <button onClick={() => send("confirm")}>
+                  Confirmar investigação
+                </button>
+              )}
+              {["confirm", "test"].includes(phase) && (
+                <button className="reset" onClick={() => send("cancel")}>
+                  Desistir
+                </button>
+              )}
+              {phase === "hidden" && (
+                <button onClick={() => send("reveal")}>
+                  Revelar resultado
+                </button>
+              )}
+            </div>
+          )}
+        </fieldset>
+      </div>
+      <fieldset
+        className="adventurePanel"
+        aria-label="Painel da aventura"
+        disabled={busy}
+      >
+        {s.journal && (
+          <Journal
+            key={s.seq}
+            j={s.journal}
+            send={send}
+            play={approved && phase === "ready" && !s.legacy}
+            mock={mock}
+          />
+        )}
+        {live && (
+          <div className="cast">
+            <h3>Em cena</h3>
+            {canExplore ? (
+              <>
+                {" "}
+                <div className="choices speakers">
+                  <button
+                    className="reset"
+                    aria-pressed={!talk}
+                    onClick={() => {
+                      address(undefined);
+                      showPanel(false);
+                      question(false);
+                    }}
+                  >
+                    Mestre
+                  </button>
+                  {people.map((person) => (
+                    <button
+                      key={person.id}
+                      className="reset"
+                      aria-pressed={talk?.id === person.id}
+                      onClick={() => {
+                        showPanel(false);
+                        address({
+                          target: person.id,
+                          seq: s.seq,
+                          campaign: id,
+                        });
+                        question(false);
+                        input.current?.focus();
+                      }}
+                    >
+                      Falar com {person.name}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              people.map((who) => <p key={who.id}>{who.name}</p>)
+            )}
+          </div>
+        )}
         {world && !first && world.places.length > 0 && (
-          <section className="routes" aria-label="Mapa da aventura">
-            <details>
+          <div className="routes" aria-label="Mapa da aventura">
+            <details open>
               <summary>Lugares descobertos · {world.places.length}</summary>
               <ul>
                 {world.places.map((place) => (
@@ -286,264 +731,54 @@ export function Scene({
                 </div>
               </>
             )}
-          </section>
-        )}
-        {s.journal && (
-          <Journal
-            key={s.seq}
-            j={s.journal}
-            send={send}
-            play={approved && phase === "ready" && !s.legacy}
-            mock={mock}
-          />
-        )}
-        {s.vectors.available && !s.journal?.ending && (
-          <label className="optin">
-            <input
-              type="checkbox"
-              checked={embed === s.revision}
-              onChange={(e) => {
-                if (e.target.checked) {
-                  embeddingConsent.set(id, s.revision);
-                  opt(s.revision);
-                } else {
-                  embeddingConsent.delete(id);
-                  opt(undefined);
-                }
-              }}
-            />
-            Ativar busca por significado nesta página com {s.vectors.model}.
-            Cada envio pode compartilhar a consulta e até oito trechos
-            autorizados com o provedor e gerar cobrança. Restam{" "}
-            {s.vectors.remaining} chamadas hoje (UTC).
-          </label>
-        )}
-        {!mock && (
-          <p className="memoryStatus">
-            {s.vectors.last === "hybrid"
-              ? "Última busca · textual e semântica"
-              : s.vectors.last === "unavailable"
-                ? "Memória indisponível"
-                : s.vectors.available &&
-                    embed === s.revision &&
-                    s.vectors.last === "text"
-                  ? "Busca textual · vetores indisponíveis nesta consulta"
-                  : "Busca textual"}
-          </p>
-        )}
-        {s.journal?.ending ? null : !approved || first ? (
-          first && !review ? (
-            <button onClick={() => ask(true)}>Iniciar aventura</button>
-          ) : (
-            <>
-              <h3>
-                {s.mode} · Mestre {s.model} · NPC {s.npcModel}
-              </h3>
-              <p>
-                {mock
-                  ? "Simulação isolada, sem chamadas de rede."
-                  : "O Mestre recebe dados da campanha, ficha relevante, cena, ação, até seis turnos e lembranças públicas. Um NPC recebe seu perfil, local, mensagem dirigida a ele e lembranças autorizadas. Pode haver processamento por terceiros e cobrança por abertura, ação, resultado e retomada. Cada envio autoriza uma geração de até " +
-                    s.cap +
-                    " tokens de saída. A autorização termina ao recarregar."}
-              </p>
-              <p>
-                A partida usa a revisão {s.serial} do dossiê. Edições
-                posteriores ficam fora desta partida.
-              </p>
-              <button
-                onClick={() => {
-                  consent.set(id, s.revision);
-                  ask(false);
-                  if (first) void send("open");
-                  else again((x) => x + 1);
-                }}
-              >
-                {first ? "Confirmar e iniciar" : "Continuar partida"}
-              </button>
-              {first && (
-                <button className="reset" onClick={() => ask(false)}>
-                  Voltar
-                </button>
-              )}
-            </>
-          )
-        ) : s.legacy ? (
-          <>
-            <p>
-              Esta cena antiga não registrou testemunhas. Confirme quem está
-              presente a partir de agora.
-            </p>
-            {s.candidate && (
-              <button onClick={() => send("presence", s.candidate?.id)}>
-                Confirmar presença de {s.candidate.name}
-              </button>
-            )}
-            <button onClick={() => send("presence")}>Continuar a sós</button>
-          </>
-        ) : phase === "ready" &&
-          (s.journal?.pending || s.journal?.armed) ? null : phase === "ready" &&
-          turn ? (
-          <>
-            <h3>{talk ? "O que você diz?" : "O que você faz?"}</h3>
-            <div className="choices speakers">
-              <button
-                className="reset"
-                aria-pressed={!talk}
-                onClick={() => {
-                  address(undefined);
-                  question(false);
-                }}
-              >
-                Agir
-              </button>
-              {people.map((person) => (
-                <button
-                  key={person.id}
-                  className="reset"
-                  aria-pressed={talk?.id === person.id}
-                  onClick={() => {
-                    address({ target: person.id, seq: s.seq, campaign: id });
-                    question(false);
-                    input.current?.focus();
-                  }}
-                >
-                  Falar com {person.name}
-                </button>
-              ))}
-            </div>
-            <div className="choices">
-              {turn.options
-                .filter((o) => !talk && o !== "Conversar")
-                .map((o) => (
-                  <button
-                    key={o}
-                    className="reset"
-                    aria-pressed={choice === o}
-                    onClick={() => {
-                      address(undefined);
-                      question(false);
-                      write(o);
-                      pick(o);
-                      input.current?.focus();
-                    }}
-                  >
-                    {o}
-                  </button>
-                ))}
-            </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!text.trim() || (recipient && !talk)) return;
-                if (
-                  !talk &&
-                  people.length > 0 &&
-                  !check &&
-                  /\bpergunto\b|^o que voc[eê](?:\s|[?!]|$)|^(eu )?(digo|falo|pergunto|conversar|perguntar|falar|conto|contar|["“])/i.test(
-                    text.trim(),
-                  )
-                ) {
-                  question(true);
-                  return;
-                }
-                void send(talk ? "talk" : "act", talk?.id);
-              }}
-            >
-              <textarea
-                ref={input}
-                rows={2}
-                aria-label="Sua ação"
-                placeholder="Ou invente outra ideia…"
-                maxLength={2000}
-                value={text}
-                onChange={(e) => {
-                  question(false);
-                  write(e.target.value);
-                  pick("");
-                }}
-              />
-              <button disabled={!text.trim() || (!!recipient && !talk)}>
-                {check ? "Enviar como ação" : "OK"}
-              </button>
-            </form>
-            {check && (
-              <p role="alert">
-                Parece uma fala. Selecione{" "}
-                {people.length === 1
-                  ? "Falar com " + people[0].name
-                  : "um personagem"}{" "}
-                para enviar ao personagem ou confirme como ação do Mestre.
-              </p>
-            )}
-          </>
-        ) : (
-          <div role="status">
-            {s.action && <p>Você · {s.action}</p>}
-            {s.roll && (
-              <>
-                <Result roll={s.roll} />
-                <p>
-                  {s.place} · {s.note}
-                </p>
-                {s.clue && <p>Pista encontrada · {s.clue}</p>}
-              </>
-            )}
-            {phase === "running" && <p>O Mestre está narrando…</p>}
-            {phase === "paused" && (
-              <>
-                <button
-                  className="reset"
-                  onClick={() => send(s.roll ? "settle" : "cancel")}
-                >
-                  {s.roll ? "Manter resultado sem narração" : "Cancelar ação"}
-                </button>
-                <p>
-                  {s.failure === "repeated"
-                    ? "O Mestre repetiu a narração. Sua ação está em pausa. Retomar pode consumir mais uma chamada da cota."
-                    : s.failure === "quota"
-                      ? "Cota esgotada. Retome após 00h UTC."
-                      : s.failure === "invalid" || s.failure === "malformed"
-                        ? "Resposta incompatível com a cena."
-                        : "Narração interrompida."}{" "}
-                  A retomada preserva os dados e pode gerar nova cobrança.
-                </p>
-                <button onClick={() => send("resume")}>Retomar narração</button>
-              </>
-            )}
-            {phase === "test" && s.plan && (
-              <>
-                <p>{s.reason}</p>
-                <Formula plan={s.plan} />
-                <p>
-                  Sucesso permite {s.investigate ? "investigar" : "avançar"}.
-                  Uma falha mantém a posição. Custos e críticos podem mudar a
-                  narração.
-                </p>
-                <button onClick={() => send("roll")}>Rolar dados</button>
-              </>
-            )}
-            {phase === "confirm" && (
-              <button onClick={() => send("confirm")}>
-                Confirmar investigação
-              </button>
-            )}
-            {["confirm", "test"].includes(phase) && (
-              <button className="reset" onClick={() => send("cancel")}>
-                Desistir
-              </button>
-            )}
-            {phase === "hidden" && (
-              <button onClick={() => send("reveal")}>Revelar resultado</button>
-            )}
           </div>
         )}
+        <details className="tableSettings">
+          <summary>Configurações da mesa</summary>
+          {s.vectors.available && !s.journal?.ending && (
+            <label className="optin">
+              <input
+                type="checkbox"
+                checked={embed === s.revision}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    embeddingConsent.set(id, s.revision);
+                    opt(s.revision);
+                  } else {
+                    embeddingConsent.delete(id);
+                    opt(undefined);
+                  }
+                }}
+              />
+              Ativar busca por significado nesta página com {s.vectors.model}.
+              Cada envio pode compartilhar a consulta e até oito trechos
+              autorizados com o provedor e gerar cobrança. Restam{" "}
+              {s.vectors.remaining} chamadas hoje (UTC).
+            </label>
+          )}
+          {!mock && (
+            <p className="memoryStatus">
+              {s.vectors.last === "hybrid"
+                ? "Última busca · textual e semântica"
+                : s.vectors.last === "unavailable"
+                  ? "Memória indisponível"
+                  : s.vectors.available &&
+                      embed === s.revision &&
+                      s.vectors.last === "text"
+                    ? "Busca textual · vetores indisponíveis nesta consulta"
+                    : "Busca textual"}
+            </p>
+          )}
+
+          {!mock && (
+            <p className="meter">
+              Restam {s.remaining} chamadas hoje (UTC) · {s.usage.tokens} tokens
+              conhecidos {s.usage.partial && "· medição incompleta"}
+            </p>
+          )}
+        </details>
+        {shield}
       </fieldset>
-      {!mock && (
-        <p className="meter">
-          Restam {s.remaining} chamadas hoje (UTC) · {s.usage.tokens} tokens
-          conhecidos {s.usage.partial && "· medição incompleta"}
-        </p>
-      )}
     </div>
   );
 }

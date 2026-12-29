@@ -1,6 +1,44 @@
 use super::scene::{Game, Tx, private};
 use super::*;
 
+// Roster entries are append-only. Keep cast indices stable so earlier turns
+// and private memories never acquire a different owner.
+pub(super) fn sync_party(g: &mut Value, config: &Value) {
+    let Some(roster) = config["participants"].as_array() else {
+        return;
+    };
+    let started = g["turns"].as_array().is_some_and(|ts| !ts.is_empty());
+    if started && (g.get("present").is_none() || (present(g).is_none() && candidate(g).is_some())) {
+        return;
+    }
+    let at = g["at"].clone();
+    let Some(cast) = g["book"][4]["cast"].as_array_mut() else {
+        return;
+    };
+    for (index, p) in roster.iter().enumerate() {
+        if p["role"] != "companion" || cast.iter().any(|n| n["partyIndex"] == index) {
+            continue;
+        }
+        let Some(base) = p["name"].as_str() else {
+            continue;
+        };
+        let mut name = base.to_owned();
+        let mut suffix = 1;
+        while cast.iter().any(|n| {
+            n["name"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase() == name.to_lowercase())
+        }) {
+            name = format!("{base} (grupo {suffix})");
+            suffix += 1;
+        }
+        cast.push(json!({"name":name,"profile":"Companheiro de viagem do protagonista","partyIndex":index,"place":at}));
+    }
+    if started && g["present"].is_null() {
+        g["present"] = json!(candidate(g))
+    }
+}
+
 pub fn candidate(g: &Value) -> Option<usize> {
     g["book"][4]["cast"]
         .as_array()?
@@ -67,6 +105,14 @@ pub fn record(g: &mut Value, turn: &mut Value) {
     let opening = g["turns"].as_array().unwrap().is_empty();
     let moved = g["effect"]["from"].is_string() && g["effect"]["from"] != turn["place"];
     turn["before"] = witnesses(g);
+    if moved {
+        let at = g["at"].clone();
+        for npc in g["book"][4]["cast"].as_array_mut().unwrap() {
+            if npc["partyIndex"].is_number() {
+                npc["place"] = at.clone();
+            }
+        }
+    }
     if opening || moved {
         refresh(g, turn);
     } else {
@@ -216,4 +262,29 @@ pub(super) async fn inspect(
     Ok(Json(
         json!({"rows":rows,"cast":cast,"serial":game.g["serial"]}),
     ))
+}
+
+#[cfg(test)]
+mod party_tests {
+    use super::*;
+
+    #[test]
+    fn companions_travel_without_changing_existing_witnesses() {
+        let mut g = json!({"book":story::sample(false),"at":0,"present":0,"turns":[{"before":0,"after":0}]});
+        let roster = json!({"participants":[{"name":"Sol","role":"player"},{"name":"Lua","role":"companion"},{"name":"Lia","role":"companion"}]});
+        let old = g["turns"].clone();
+        sync_party(&mut g, &roster);
+        sync_party(&mut g, &roster);
+        assert_eq!(g["turns"], old);
+        assert_eq!(present_all(&g).len(), 3);
+        assert_eq!(person(&g, 2)["name"], "Lua");
+        assert_ne!(person(&g, 3)["name"], "Lia");
+        g["at"] = json!(1);
+        g["effect"] = json!({"from":"Farol"});
+        let mut t = json!({"place":"Praça"});
+        record(&mut g, &mut t);
+        assert_eq!(t["before"], json!([0, 2, 3]));
+        assert_eq!(t["after"], json!([1, 2, 3]));
+        assert!(!heard(&g["turns"][0], 2));
+    }
 }

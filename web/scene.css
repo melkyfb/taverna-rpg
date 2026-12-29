@@ -19,21 +19,11 @@
   text-align: left;
   padding: 18px 12px;
 }
-.sceneTurn h3 {
-  margin: 6px 0;
-  color: #f1d8a9;
-  font-size: 24px;
-}
 .sceneTurn p,
 .scene p {
   max-width: none;
   margin: 10px 0 16px;
   white-space: pre-wrap;
-}
-.sceneTurn .player {
-  border-left: 2px solid #b58b54;
-  background: #15201d99;
-  padding: 12px;
 }
 .sceneTurn .clue {
   color: #f4d594;
@@ -98,4 +88,491 @@
 .scene .choices button {
   overflow-wrap: anywhere;
   min-width: 0;
+}
+
+/* Mesa em jogo */
+main:has(.chatLive) {
+  width: min(100%, 1480px);
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(350px, 42%);
+  padding: 0 clamp(12px, 2vw, 34px) 16px;
+  gap: 0 24px;
+}
+main:has(.chatLive) > header {
+  padding: 12px 0;
+}
+main:has(.chatLive) > header button {
+  font-size: 13px;
+  padding: 8px 12px;
+}
+main:has(.chatLive) > nav {
+  margin: 0;
+  align-self: center;
+}
+main:has(.chatLive) > nav button {
+  font-size: 14px;
+  padding: 10px 3px;
+}
+main:has(.chatLive) > :is(aside, footer),
+.adventure:has(.chatLive) > :not(.dossier),
+.dossier:has(.chatLive) > :not(.chatLive) {
+  display: none;
+}
+main:has(.chatLive) > .adventure,
+.adventure:has(.chatLive) > .dossier {
+  grid-column: 1/-1;
+  height: 100%;
+  min-height: 0;
+  max-width: none;
+  background: none;
+  padding: 0;
+  border: 0;
+  outline: none;
+  margin: 0;
+}
+.scene.chatLive {
+  --edge: #35473e;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 27vw, 370px);
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  background: #141e1b;
+  text-align: left;
+  font: 15px/1.55 system-ui;
+}
+.chatHeading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px clamp(18px, 3vw, 44px);
+  border-bottom: 1px solid var(--edge);
+}
+.chatHeading h2 {
+  font: normal 24px Georgia;
+  margin: 2px 0 0;
+  letter-spacing: -0.02em;
+}
+.chatHeading small,
+.chatLive .arrival {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font: 600 11px system-ui;
+  color: #ceb078;
+}
+.chatLive .panelSwitch {
+  display: none;
+}
+.chatColumn {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  position: relative;
+}
+.chatLive .thread {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  flex: 1;
+  padding: 0 max(4%, (100% - 790px)/2);
+  scrollbar-color: #4c6356 transparent;
+}
+.thread > div:last-child {
+  padding-bottom: 18px;
+}
+.arrival {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  justify-content: center;
+  margin: 22px 0;
+}
+.arrival:before,
+.arrival:after {
+  content: "";
+  height: 1px;
+  background: #465346;
+  flex: 1;
+}
+
+.message {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  margin: 20px 0 8px;
+  overflow-wrap: anywhere;
+}
+.message .avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #29483c;
+  color: #ade2cc;
+  font: 600 16px Georgia;
+}
+.message .messageBody {
+  min-width: 0;
+  max-width: 90%;
+}
+.messageBody small {
+  font: 600 14px system-ui;
+  letter-spacing: 0.015em;
+  color: #a4d6c0;
+}
+.messageBody p,
+.scene .messageBody p {
+  margin: 4px 0 0;
+  color: #f1ebdd;
+  font: 17px/1.65 Georgia;
+  white-space: pre-wrap;
+}
+.message.own {
+  justify-content: flex-end;
+  margin: 24px 0;
+}
+.own .messageBody {
+  border-radius: 18px 18px 3px 18px;
+  padding: 11px 18px;
+  background: #284337;
+  max-width: 82%;
+}
+.own .messageBody p,
+.scene .own .messageBody p {
+  font: 15px/1.6 system-ui;
+}
+.own small {
+  color: #bddece;
+  font-size: 12px;
+}
+.thread .messageBody > button.reset {
+  background: transparent;
+  color: #a3b6ab;
+  font: 12px system-ui;
+  padding: 3px 0;
+  margin: 0;
+  border: 0;
+}
+.chatLive .jump {
+  align-self: center;
+  font-size: 12px;
+  padding: 6px 12px;
+}
+.chatLive .composer {
+  margin: 0 max(4%, (100% - 790px)/2) 18px;
+  padding: 10px 14px 12px;
+  border: 1px solid #50675b;
+  border-radius: 18px;
+  background: #202e29;
+  max-height: 52%;
+  overflow: auto;
+}
+.chatLive .composer:empty {
+  display: none;
+}
+.chatLive .composer:focus-within {
+  border-color: #bf9e65;
+}
+.composer .writeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.writeBar label {
+  font: 13px system-ui;
+  color: #b6c8bd;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+}
+.writeBar select {
+  font: 600 14px system-ui;
+  min-width: 0;
+  padding: 5px 8px;
+  max-width: min(40vw, 300px);
+  background: #202e29;
+  color: #efd197;
+  border: 0;
+}
+.chatLive .quick summary {
+  font: 13px system-ui;
+  padding: 6px;
+  color: #d1d8cf;
+}
+.quick[open] {
+  width: 100%;
+}
+.chatLive .quick button {
+  font-size: 13px;
+  padding: 8px;
+}
+.chatLive .composer form {
+  margin: 6px 0 0;
+  align-items: end;
+}
+.chatLive .composer textarea {
+  resize: none;
+  field-sizing: content;
+  min-height: 46px;
+  max-height: 140px;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  padding: 8px 2px;
+  outline: none;
+}
+.composer textarea::placeholder {
+  color: #aab9b2;
+}
+.chatLive .sendChat:has(.sr) {
+  border-radius: 50%;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  font: 23px system-ui;
+  flex: none;
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.chatLive .adventurePanel {
+  grid-row: 1/3;
+  grid-column: 2;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: #1a2822;
+  border-left: 1px solid var(--edge);
+  padding: 20px;
+  scrollbar-color: #50675b transparent;
+}
+.chatLive .adventurePanel button {
+  padding: 9px 12px;
+  font-size: 14px;
+  margin: 4px 0;
+  max-width: 100%;
+}
+.chatLive .adventurePanel small {
+  letter-spacing: 0.08em;
+  line-height: 1.6;
+}
+.chatLive .adventurePanel p {
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 6px 0 12px;
+}
+.chatLive .adventurePanel h3 {
+  font: normal 20px Georgia;
+  color: #f0dfbe;
+  margin: 12px 0;
+}
+.chatLive .adventurePanel .journal,
+.chatLive .routes,
+.chatLive .cast,
+.chatLive .tableSettings {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--edge);
+  border-radius: 0;
+  margin: 0 0 14px;
+  padding: 0 0 12px;
+}
+.chatLive .adventurePanel summary {
+  padding: 8px 0;
+  font: 600 14px system-ui;
+}
+.chatLive .adventurePanel .choices {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.chatLive .adventurePanel .choices button {
+  margin: 0;
+  text-align: left;
+}
+.chatLive .adventurePanel .choices button:not([aria-pressed="true"]) {
+  background: #22352c;
+  color: #d5e3da;
+  border: 1px solid #405749;
+}
+.chatLive .adventurePanel .choices button:hover {
+  border-color: #d7b778;
+}
+.chatLive .adventurePanel .choices button[aria-pressed="true"] {
+  background: #374437;
+  color: #ffdf9c;
+}
+.chatLive .adventurePanel .optin {
+  font-size: 14px;
+}
+@media (max-width: 800px) {
+  main:has(.chatLive) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    padding: 0;
+  }
+  main:has(.chatLive) > header {
+    padding: 6px 12px;
+  }
+  main:has(.chatLive) > nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  main:has(.chatLive) > nav button {
+    font-size: 12px;
+    padding: 8px 0;
+  }
+  .scene.chatLive {
+    grid-template-columns: minmax(0, 1fr);
+    border-radius: 0;
+    border: 0;
+  }
+  .chatHeading {
+    padding: 8px 14px;
+    gap: 6px;
+  }
+  .chatHeading h2 {
+    font-size: 18px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .chatLive .panelSwitch {
+    display: block;
+    font-size: 13px;
+    flex: none;
+    margin: 0;
+    padding: 8px 12px;
+  }
+  .chatLive[data-panel="false"] .adventurePanel,
+  .chatLive[data-panel="true"] .chatColumn {
+    display: none;
+  }
+  .chatLive .adventurePanel {
+    grid-column: 1;
+    grid-row: 2;
+    border: 0;
+  }
+  .chatLive .thread {
+    padding: 0 14px;
+  }
+  .chatLive .composer {
+    margin: 0 10px max(10px, env(safe-area-inset-bottom));
+    padding: 7px 10px;
+  }
+  .message {
+    gap: 9px;
+  }
+  .message .avatar {
+    width: 27px;
+    height: 27px;
+    font-size: 14px;
+  }
+
+  .scene .messageBody p {
+    font-size: 16px;
+  }
+}
+.message .avatar.gm {
+  background: #493e29;
+  color: #f7cf81;
+}
+.gm + .messageBody small {
+  color: #f4d594;
+}
+.chatLive .sceneTurn {
+  padding: 0;
+  background: none;
+  border: 0;
+  margin: 0;
+}
+.chatLive .messageBody {
+  flex: 1;
+}
+.chatLive .own .messageBody {
+  flex: initial;
+}
+.chatLive .writeBar label {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.chatLive .writeBar select {
+  width: auto;
+  margin: 0;
+}
+.chatLive .writeBar option {
+  color: #fff;
+}
+.chatLive .thread .messageBody > button.reset {
+  font-size: 11px;
+  float: right;
+  margin: 0;
+}
+.chatLive .messageBody > p {
+  clear: both;
+}
+main:has(.chatLive) > p[role="alert"] {
+  grid-column: 1/-1;
+  margin: 0 auto;
+  grid-row: -1;
+}
+.chatLive .thread:has(.recoverPerson) .recoverPerson {
+  margin: 8px 0;
+}
+.chatLive .thread .messageBody button:focus-visible {
+  outline: 2px solid #d7b778;
+}
+.chatLive .adventurePanel {
+  min-width: 0;
+}
+.chatLive .adventurePanel .journal textarea {
+  width: 100%;
+  resize: vertical;
+}
+.chatLive .adventurePanel button + button {
+  margin-left: 4px;
+}
+.chatLive .adventurePanel .choices button {
+  margin: 0;
+}
+
+.chatLive .thread {
+  display: flex;
+  flex-direction: column;
+}
+.chatLive .thread > * {
+  flex: none;
+}
+.chatLive .thread > :first-child {
+  margin-top: auto;
+}
+.chatLive .composer:has(.panelSwitch:only-child) {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+@media (max-width: 800px) {
+  .chatLive .composer:has(.panelSwitch:only-child) {
+    margin: 10px;
+  }
 }
