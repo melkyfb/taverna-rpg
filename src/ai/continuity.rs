@@ -94,6 +94,172 @@ fn similar(a: &[String], b: &[String]) -> bool {
     shared * 100 >= 85 * (left.len() + right.len() - shared)
 }
 
+#[derive(PartialEq)]
+pub(super) enum Focus {
+    Source,
+    Open,
+    Explain,
+    Other,
+}
+
+pub(super) fn focus(action: &str) -> Focus {
+    let tokens = words(action);
+    let mut it = tokens.iter().map(String::as_str).peekable();
+    while let Some(word) = it.next() {
+        match word {
+            "não" | "sem" | "evito" => break,
+            "sigo" | "seguir" => {
+                if matches!(it.peek(), Some(&"o" | &"a" | &"um" | &"uma")) {
+                    it.next();
+                }
+                if matches!(
+                    it.next(),
+                    Some("cheiro" | "aroma" | "odor" | "som" | "ruído" | "barulho" | "eco")
+                ) {
+                    return Focus::Source;
+                }
+            }
+            "abro" | "abrir" | "desdobro" => return Focus::Open,
+            "explique" | "explicar" | "explica" | "significa" => return Focus::Explain,
+            _ => {}
+        }
+    }
+    Focus::Other
+}
+
+impl Focus {
+    pub(super) fn instruction(&self) -> &'static str {
+        match self {
+            Self::Source => {
+                "Indique a origem perceptível ou até onde o sinal pode ser seguido aqui, sem viajar. Use look."
+            }
+            Self::Open => {
+                "Diga se o objeto abre e o que se vê, ou qual obstáculo impede a abertura."
+            }
+            Self::Explain => {
+                "Explique o último fato ou pista já revelada em termos concretos, sem inventar outra pista."
+            }
+            Self::Other => "",
+        }
+    }
+}
+
+fn scene(g: &Value) -> impl Iterator<Item = &Value> {
+    let place = turn::place(g);
+    g["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .take_while(move |t| {
+            t["kind"] != "move"
+                && t["place"] == place
+                && (t["from"].is_null() || t["from"] == place)
+        })
+        .filter(|t| narration(g, t) && (t["origin"].is_null() || t["origin"] == "gm"))
+}
+
+// Quote only the latest local observation, never infer success from a player's request.
+pub(super) fn object_context(g: &Value) -> Option<&str> {
+    let tokens = words(g["action"].as_str()?);
+    let object = tokens
+        .iter()
+        .skip_while(|w| {
+            !matches!(
+                w.as_str(),
+                "abro" | "abrir" | "desdobro" | "leio" | "examino" | "fecho" | "verifico"
+            )
+        })
+        .skip(1)
+        .find(|w| w.chars().count() >= 4)?;
+    scene(g)
+        .take(32)
+        .filter_map(|t| t["text"].as_str())
+        .find(|text| words(text).contains(object))
+}
+
+// Only flag a recap for a concrete request, never merely because a setting recurs.
+pub(super) fn stalled(g: &Value, text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let progress: &[&str] = match focus(g["action"].as_str().unwrap_or_default()) {
+        Focus::Source => &[
+            "vem ",
+            "vindo ",
+            "parte de",
+            "sai ",
+            "origem",
+            "fonte",
+            "emana",
+            "conduz",
+            "leva ",
+            "até ",
+            "mais forte",
+            "intensifica",
+            "encontra",
+            "perde",
+            "dissipa",
+            "escapa",
+            "brota",
+            "provém",
+            "impossível",
+        ],
+        Focus::Open => &[
+            "abre", " abert", "trancad", "bloque", "imped", "revela", "dentro", "desdobra",
+            "atrás", "resiste", "encontra",
+        ],
+        _ => return false,
+    };
+    if progress.iter().any(|s| lower.contains(s)) {
+        return false;
+    }
+    let mut previous = Vec::new();
+    for t in scene(g).take(5) {
+        let tokens = words(t["text"].as_str().unwrap());
+        if !previous.contains(&tokens) {
+            previous.push(tokens);
+        }
+    }
+    let mut current = words(text);
+    current.sort();
+    current.dedup();
+    current
+        .iter()
+        .filter(|w| {
+            w.chars().count() >= 4
+                && !matches!(
+                    w.as_str(),
+                    "para"
+                        | "pela"
+                        | "pelo"
+                        | "você"
+                        | "como"
+                        | "ainda"
+                        | "quando"
+                        | "sobre"
+                        | "entre"
+                        | "mesmo"
+                        | "mais"
+                        | "enquanto"
+                        | "apenas"
+                        | "onde"
+                        | "está"
+                        | "cada"
+                        | "essa"
+                        | "esse"
+                        | "isso"
+                        | "dela"
+                        | "dele"
+                        | "tudo"
+                        | "aqui"
+                        | "seus"
+                        | "suas"
+                )
+                && previous.iter().filter(|old| old.contains(w)).count() >= 2
+        })
+        .count()
+        >= 3
+}
+
 pub(super) fn repeated(g: &Value, text: &str) -> bool {
     let current = words(text);
     let place = turn::place(g);
