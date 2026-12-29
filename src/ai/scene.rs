@@ -310,6 +310,21 @@ fn scene_json_rejects_extra_content() {
     assert!(parse_scene(r#"{} extra"#).is_none());
 }
 
+pub(super) async fn generate(
+    cfg: &Config,
+    prompt: &str,
+    talk: bool,
+    cap: u64,
+    usage: &mut (Option<i64>, Option<i64>),
+) -> Result<Value, &'static str> {
+    let a = cfg.narrate(prompt, talk, cap).await?;
+    *usage = (a.input, a.output);
+    if a.truncated {
+        return Err("truncated");
+    }
+    a.text.and_then(|x| parse_scene(&x)).ok_or("malformed")
+}
+
 async fn resolve(
     p: PgPool,
     who: Id,
@@ -319,6 +334,7 @@ async fn resolve(
     embed: bool,
 ) -> Result<(), S> {
     let mut usage = (None, None);
+    let pace = pace::select(&game.g, &game.config, cfg.scene_cap);
     let response = if game.mock {
         Ok(turn::mock(&game.g))
     } else {
@@ -326,16 +342,19 @@ async fn resolve(
         game.g["retrieval"] = json!(mode);
         let talk = game.g["target"].is_number();
         let prompt = if talk {
-            memory::dialogue(&game.g, &recall)
+            format!(
+                "{} {}",
+                pace.instruction(),
+                memory::dialogue(&game.g, &recall)
+            )
         } else {
-            turn::prompt(&game.g, &game.config, &game.sheet, &recall)
+            turn::prompt_with(&game.g, &game.config, &game.sheet, &recall, &pace)
         };
-        cfg.narrate(&prompt, talk).await.and_then(|a| {
-            usage = (a.input, a.output);
-            a.text.and_then(|x| parse_scene(&x)).ok_or("malformed")
-        })
+        generate(&cfg, &prompt, talk, pace.tokens, &mut usage).await
     };
-    if let Err(reason) = response.and_then(|r| turn::accept(&mut game.g, r, &game.sheet)) {
+    if let Err(reason) =
+        response.and_then(|r| turn::accept_with(&mut game.g, r, &game.sheet, &pace))
+    {
         game.g["phase"] = json!("paused");
         if reason == "repeated" {
             game.g["repeated"] = json!(true);

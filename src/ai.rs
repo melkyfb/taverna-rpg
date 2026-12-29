@@ -2,6 +2,7 @@ mod chunks;
 mod continuity;
 mod dossier;
 mod memory;
+mod pace;
 mod progress;
 mod provider;
 mod retrieval;
