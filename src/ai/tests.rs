@@ -1988,8 +1988,11 @@ struct GroupApi {
 }
 impl GroupApi {
     async fn new(p: &PgPool, cfg: Provider) -> Self {
+        Self::with_routes(p, scene::routes().layer(Extension(cfg))).await
+    }
+    async fn with_routes(p: &PgPool, routes: Router<PgPool>) -> Self {
         let (who, c) = scene_campaign(p, group_fixture()["book"].clone()).await;
-        let api = serve(scene::routes().layer(Extension(cfg)).with_state(p.clone())).await;
+        let api = serve(routes.with_state(p.clone())).await;
         Self {
             url: format!("{api}/api/campaigns/{c}/scene"),
             session: who.to_string(),
@@ -2173,10 +2176,20 @@ async fn group_sequence() {
 #[ignore = "requires disposable TEST_DATABASE_URL"]
 async fn group_recovery() {
     let (db, p, schema) = scene_db().await;
-    let (cfg, mut rx) = scene_server().await;
-    let cfg = Arc::new(cfg);
     for mode in ["expired", "revision", "reset", "delete"] {
-        let api = GroupApi::new(&p, cfg.clone()).await;
+        let (cfg, mut rx) = scene_server().await;
+        let cfg = Arc::new(cfg);
+        // The router only borrows the provider. Once the test releases it,
+        // the late worker is its last owner until resolve has returned.
+        let worker = Arc::downgrade(&cfg);
+        let provider = worker.clone();
+        let routes = scene::routes().layer(axum::middleware::from_fn(
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                req.extensions_mut().insert(provider.upgrade().unwrap());
+                next.run(req)
+            },
+        ));
+        let api = GroupApi::with_routes(&p, routes).await;
         let assets = || {
             query_scalar::<_,Value>("select jsonb_build_array(body,(select count(*) from items where c=$1)) from sheets where c=$1").bind(api.c).fetch_one(&p)
         };
@@ -2229,8 +2242,26 @@ async fn group_recovery() {
         } else if mode == "revision" {
             assert_eq!(api.state(None).await["phase"], "paused");
         }
+        drop(cfg);
+        assert!(worker.strong_count() > 0);
         late.send(answer(json!({"text":"Cheguei tarde."}))).unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while worker.strong_count() > 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("late worker still active");
+        if mode != "delete" {
+            let charged: i64 = query_scalar(
+                "select count(*) from scene_usage where c=$1 and input=2 and output=3",
+            )
+            .bind(api.c)
+            .fetch_one(&p)
+            .await
+            .unwrap();
+            assert_eq!(charged, 3);
+        }
         assert!(rx.is_empty());
         let published_events: i64 =
             query_scalar("select count(*) from events where kind='scene' and c=$1")
@@ -2260,12 +2291,11 @@ async fn group_quota() {
     let a = GroupApi::new(&p, cfg.clone()).await;
     let b = GroupApi::new(&p, cfg).await;
     tokio::join!(a.start(4, false), b.start(4, false));
-    for _ in 0..2 {
-        next_call(&mut rx, "mestre")
-            .await
-            .1
-            .send(answer(narration(json!(0))))
-            .unwrap();
+    // Both initial calls have consumed their slots before either agent can run.
+    let first = next_call(&mut rx, "mestre").await.1;
+    let second = next_call(&mut rx, "mestre").await.1;
+    for reply in [first, second] {
+        reply.send(answer(narration(json!(0)))).unwrap();
     }
     next_call(&mut rx, "ator")
         .await
