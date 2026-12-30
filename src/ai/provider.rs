@@ -31,6 +31,7 @@ pub struct Config {
     pub auto_continue: bool,
     pub dossier_retries: u32,
     pub scene_cap: u64,
+    pub group_cap: u8,
     pub embedding: String,
     pub embed_limit: i64,
     pub scene_budget: i64,
@@ -75,6 +76,7 @@ impl Config {
             auto_continue: true,
             dossier_retries: 0,
             scene_cap: 2048,
+            group_cap: 4,
             scene_budget: 50,
             embedding: String::new(),
             embed_limit: 50,
@@ -132,6 +134,7 @@ impl Config {
         self.dossier_retries = number("DOSSIE_MAX_RETRIES", 0, 0, 5)? as u32;
         self.cap = number("DOSSIE_MAX_TOKENS", 2048, 1, 16384)?;
         self.scene_cap = number("MESA_MAX_TOKENS", 2048, 1, 16384)?;
+        self.group_cap = number("MESA_MAX_CHAMADAS_POR_TURNO", 4, 1, 4)? as u8;
         self.embed_limit = number("EMBEDDING_DAILY_LIMIT", 50, 0, 1_000_000).unwrap_or(0) as i64;
         let model = get("EMBEDDING_MODEL").trim().to_string();
         let secret = get("AI_API_KEY");
@@ -640,5 +643,24 @@ mod tests {
             });
             assert_eq!(cfg.error, Some("AI_BASE_URL"))
         }
+    }
+}
+
+#[test]
+fn group_config() {
+    let key = "MESA_MAX_CHAMADAS_POR_TURNO";
+    let cfg = |value: &str| {
+        Config::read(|k| {
+            if k == key {
+                value.into()
+            } else {
+                String::new()
+            }
+        })
+    };
+    assert_eq!(cfg("").group_cap, 4);
+    assert_eq!(cfg("1").group_cap, 1);
+    for bad in ["0", "5"] {
+        assert_eq!(cfg(bad).error, Some(key));
     }
 }

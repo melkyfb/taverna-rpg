@@ -25,6 +25,16 @@ struct Cmd {
     target: Option<usize>,
     #[serde(default)]
     embed: bool,
+    #[serde(
+        default,
+        rename = "groupLimit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    group_limit: Option<u8>,
+}
+
+fn effective(cap: u8, approved: Option<u8>) -> u8 {
+    cap.min(approved.unwrap_or(1))
 }
 pub(super) struct Game {
     pub(super) c: Id,
@@ -116,6 +126,19 @@ impl Game {
         }
         Ok(())
     }
+    fn group_available(&self, cfg: &Config) -> bool {
+        !self.mock
+            && cfg.error.is_none()
+            && cfg.group_cap > 1
+            && self.config["audience"] == "adulto"
+            && self.g["child"] == false
+            && if self.g["phase"] == "idle" {
+                memory::candidate(&self.g).is_some()
+            } else {
+                memory::present(&self.g).is_some()
+            }
+    }
+
     async fn public(&self, t: &mut Tx<'_>, cfg: &Config, v: i64) -> Reply {
         let g = &self.g;
         let used: i64 = query_scalar(USED)
@@ -131,7 +154,7 @@ impl Game {
         }
         let vectors = retrieval::status(t, cfg, g).await?;
         Ok(Json(
-            json!({"canDescribe":self.can_describe(),"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"world":started.then(||world::public(g)),"people":memory::present_all(g),"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":turns,"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
+            json!({"groupCap":cfg.group_cap,"groupAvailable":self.group_available(cfg) && cfg.scene_budget-used >= 2,"canDescribe":self.can_describe(),"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"world":started.then(||world::public(g)),"people":memory::present_all(g),"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":turns,"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
         ))
     }
     fn can_describe(&self) -> bool {
@@ -258,7 +281,8 @@ async fn send(
         t.commit().await.map_err(private)?;
         return Ok(out);
     }
-    if !a.confirmed
+    if a.group_limit.is_some_and(|n| !(1..=4).contains(&n))
+        || !a.confirmed
         || a.version != v
         || a.seq != game.seq
         || a.revision != cfg.revision
@@ -272,6 +296,14 @@ async fn send(
     }
     if query_scalar::<_,bool>("select exists(select 1 from rolls where c=$1 and revealed_at is null) or exists(select 1 from dossiers where c=$1 and state='running' and expires>clock_timestamp())").bind(c).fetch_one(&mut *t).await.map_err(private)?{return Err(BAD)}
     let before = game.g["turns"].as_array().unwrap().len();
+    let mut limit = if matches!(a.kind.as_str(), "open" | "act")
+        && a.target.is_none()
+        && game.group_available(&cfg)
+    {
+        effective(cfg.group_cap, a.group_limit)
+    } else {
+        1
+    };
     let mut run = game.transition(&a)?;
     let token = Id::new_v4();
     if run && !game.mock {
@@ -279,16 +311,16 @@ async fn send(
             .execute(&mut *t)
             .await
             .map_err(private)?;
-        if query_scalar::<_, i64>(USED)
+        let used = query_scalar::<_, i64>(USED)
             .fetch_one(&mut *t)
             .await
-            .map_err(private)?
-            >= cfg.scene_budget
-        {
+            .map_err(private)?;
+        if used >= cfg.scene_budget {
             game.g["phase"] = json!("paused");
             game.g["failure"] = json!("quota");
             run = false;
         } else {
+            limit = (cfg.scene_budget - used).min(i64::from(limit)) as u8;
             query("insert into scene_usage(token,c) values($1,$2)")
                 .bind(token)
                 .bind(c)
@@ -313,7 +345,7 @@ async fn send(
     t.commit().await.map_err(private)?;
     if run {
         tokio::spawn(async move {
-            let _ = resolve(p, who, game, token, cfg, a.embed).await;
+            let _ = resolve(p, who, game, token, cfg, a.embed, limit).await;
         });
     }
     Ok(out)
@@ -356,6 +388,7 @@ async fn resolve(
     token: Id,
     cfg: Provider,
     embed: bool,
+    _limit: u8,
 ) -> Result<(), S> {
     let mut usage = (None, None);
     let pace = pace::select(&game.g, &game.config, cfg.scene_cap);
@@ -434,6 +467,7 @@ fn describe_arrival() {
         confirmed: true,
         target,
         embed: false,
+        group_limit: None,
     };
     let describe = cmd("describe", None);
     assert_eq!(game.transition(&describe), Err(BAD));
@@ -502,4 +536,16 @@ fn describe_arrival() {
     assert!(arrival.get("localTravel").is_none());
     assert!(!game.can_describe());
     assert_eq!(game.transition(&describe), Err(BAD));
+}
+
+#[test]
+fn group_consent() {
+    assert_eq!(effective(4, None), 1);
+    assert_eq!(effective(4, Some(2)), 2);
+    assert_eq!(effective(1, Some(4)), 1);
+    let old = json!({"id":Id::new_v4(),"revision":Id::new_v4(),"version":0,"seq":0,"kind":"open","text":"","confirmed":true,"target":null,"embed":false});
+    assert_eq!(
+        json!(serde_json::from_value::<Cmd>(old.clone()).unwrap()),
+        old
+    );
 }

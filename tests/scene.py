@@ -24,11 +24,19 @@ def send(kind,text=""):
     t.call(p,a)
     return state()
 assert state()["phase"]=="idle"
+assert state()["groupCap"] == 4 and state()["groupAvailable"] is False
 a=body("open")
+for invalid in (0,5):
+    t.call(p,a|dict(groupLimit=invalid),409)
+assert state()["seq"] == a["seq"]
 t.call(p,a|dict(confirmed=False),409)
 with m.ThreadPoolExecutor(2) as pool:
     list(pool.map(lambda _:t.call(p,a),range(2)))
 assert len(state()["turns"])==1
+seq = state()["seq"]
+t.call(p,a)
+t.call(p,a|dict(groupLimit=2),409)
+assert state()["seq"] == seq
 t.call(p,a|dict(id=str(uuid4())),409)
 t.call(p,body("talk","Olá")|dict(target=0))
 assert state()["turns"][-1]["speaker"]=="Lia"
