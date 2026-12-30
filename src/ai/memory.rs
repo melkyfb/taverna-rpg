@@ -138,7 +138,7 @@ pub fn dialogue(g: &Value, recall: &Value) -> String {
 struct Fragment<'a> {
     audience: i32,
     slot: &'a str,
-    author: &'a str,
+    author: std::borrow::Cow<'a, str>,
     reason: &'a str,
     place: &'a str,
     body: &'a str,
@@ -171,10 +171,51 @@ impl Game {
                     rows.push(Fragment {
                         audience: -1,
                         slot,
-                        author,
+                        author: author.into(),
                         reason: "Registro da mesa",
                         place,
                         body,
+                    });
+                }
+            }
+            let audience = || observers(&x["audience"]).map(|i| i as i32);
+            if let Some(body) = x["publicAction"].as_str() {
+                for id in audience() {
+                    rows.push(Fragment {
+                        audience: id,
+                        slot: "action",
+                        author: "Você".into(),
+                        reason: "Relato ouvido",
+                        place,
+                        body,
+                    });
+                }
+            }
+            // Names can coincide. Preserve the stable ID in the searchable attribution.
+            for (slot, msg) in ["message0", "message1", "message2"]
+                .into_iter()
+                .zip(x["messages"].as_array().into_iter().flatten())
+            {
+                let name = msg["name"].as_str().unwrap_or("Mestre");
+                let author = match msg["speakerId"].as_u64() {
+                    Some(id) => format!("{name} (#{id})"),
+                    None => name.to_owned(),
+                };
+                for id in std::iter::once(-1).chain(audience()) {
+                    let reason = if id == -1 {
+                        "Registro da mesa"
+                    } else if msg["speakerId"] == id {
+                        "Autoria"
+                    } else {
+                        "Relato ouvido"
+                    };
+                    rows.push(Fragment {
+                        audience: id,
+                        slot,
+                        author: author.clone().into(),
+                        reason,
+                        place,
+                        body: msg["text"].as_str().unwrap(),
                     });
                 }
             }
@@ -186,7 +227,7 @@ impl Game {
                     rows.push(Fragment {
                         audience: i as i32,
                         slot: "text",
-                        author,
+                        author: author.into(),
                         reason: "Autoria",
                         place,
                         body: x["text"].as_str().unwrap(),
@@ -195,7 +236,7 @@ impl Game {
                         rows.push(Fragment {
                             audience: i as i32,
                             slot: "action",
-                            author: "Você",
+                            author: "Você".into(),
                             reason: "Relato ouvido",
                             place,
                             body: x["action"].as_str().unwrap(),
@@ -212,7 +253,7 @@ impl Game {
                         rows.push(Fragment {
                             audience: i as i32,
                             slot,
-                            author: "Motor",
+                            author: "Motor".into(),
                             reason: "Observação",
                             place: loc,
                             body,

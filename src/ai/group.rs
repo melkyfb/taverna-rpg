@@ -306,3 +306,33 @@ impl Plan {
         Ok(())
     }
 }
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the sequential scene worker in task 4")
+)]
+pub(super) struct GroupResult {
+    pub audience: Vec<usize>,
+    pub public_action: Option<String>,
+    pub messages: Vec<Value>,
+    pub generation_count: u8,
+    pub stop_reason: Option<String>,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the sequential scene worker in task 4")
+)]
+pub(super) fn attach(turn: &mut Value, result: &GroupResult) {
+    turn["generationCount"] = json!(result.generation_count);
+    if let Some(reason) = &result.stop_reason {
+        turn["stopReason"] = json!(reason);
+    }
+    if result.messages.first().is_some_and(|m| m["role"] == "npc") {
+        turn["messages"] = json!(result.messages);
+        turn["audience"] = json!(result.audience);
+        if let Some(words) = &result.public_action {
+            turn["publicAction"] = json!(words);
+        }
+    }
+}

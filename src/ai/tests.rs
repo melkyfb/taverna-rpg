@@ -1849,3 +1849,124 @@ fn group_privacy_rejects_private_copies() {
     }
     assert!(plan.context.messages.is_empty());
 }
+
+#[tokio::test]
+#[ignore]
+async fn group_witnesses() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    query("create temporary table memories(c uuid,mock bool,serial bigint,audience int,turn int,slot text,author text,reason text,place text,body text,unique(c,mock,serial,audience,turn,slot))").execute(&pool).await.unwrap();
+    let mut game = scene::Game {
+        g: group_fixture(),
+        c: Id::new_v4(),
+        seq: 1,
+        mock: false,
+        config: Value::Null,
+        sheet: Value::Null,
+    };
+    let mut result = group::GroupResult {
+        audience: vec![0, 1, 2],
+        public_action: Some("Quem veio?".into()),
+        messages: vec![],
+        generation_count: 2,
+        stop_reason: Some("invalid".into()),
+    };
+    let mut failed = json!({"action":"Quem veio? Penso em Tom.","text":"Chove.","place":"Farol"});
+    group::attach(&mut failed, &result);
+    assert!(failed.get("audience").is_none() && failed.get("publicAction").is_none());
+    assert_eq!(failed["stopReason"], "invalid");
+    result.messages = vec![
+        json!({"role":"npc","speakerId":0,"name":"Lia","text":"Ana."}),
+        json!({"role":"npc","speakerId":1,"name":"Lia","text":"Tom."}),
+    ];
+    result.generation_count = 3;
+    result.stop_reason = None;
+    let mut turn = json!({"action":"Quem veio? Penso em Tom.","text":"Chove.","place":"Farol"});
+    group::attach(&mut turn, &result);
+    assert_eq!(turn["text"], "Chove.");
+    assert_eq!(turn["generationCount"], 3);
+    assert_eq!(turn["messages"], json!(result.messages));
+    game.g["turns"] = json!([failed, turn]);
+    let mut tx = pool.begin().await.unwrap();
+    game.index(&mut tx).await.unwrap();
+    game.index(&mut tx).await.unwrap();
+    let rows: Vec<(i32, i32, String, String)> =
+        query_as("select audience,turn,reason,body from memories order by audience,turn,slot")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 15);
+    assert!(rows.contains(&(
+        -1,
+        2,
+        "Registro da mesa".into(),
+        "Quem veio? Penso em Tom.".into()
+    )));
+    for id in 0..=2 {
+        let heard: Vec<_> = rows
+            .iter()
+            .filter(|r| r.0 == id)
+            .map(|r| (r.1, r.2.as_str(), r.3.as_str()))
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                (2, "Relato ouvido", "Quem veio?"),
+                (2, if id == 0 { "Autoria" } else { "Relato ouvido" }, "Ana."),
+                (2, if id == 1 { "Autoria" } else { "Relato ouvido" }, "Tom.")
+            ]
+        );
+    }
+    assert!(!rows.iter().any(|r| r.0 == 3));
+    tx.commit().await.unwrap();
+
+    // Replay the exact event payload format alongside a pre-group turn.
+    let who = Id::new_v4();
+    sqlx::raw_sql("create temporary table campaigns(id uuid,owner uuid,version bigint); create temporary table events(c uuid,seq bigint,kind text,payload jsonb,schema_version int default 1)").execute(&pool).await.unwrap();
+    query("insert into campaigns values($1,$2,3)")
+        .bind(game.c)
+        .bind(who)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let legacy = json!({"text":"Olá."});
+    query("insert into events(c,seq,kind,payload) values($1,1,'configured',$2),($1,2,'scene',$3),($1,3,'scene',$4)").bind(game.c).bind(json!({"item":null,"config":{"participants":[]}})).bind(json!({"scene":legacy})).bind(json!({"scene":turn})).execute(&pool).await.unwrap();
+    let mut h = HeaderMap::new();
+    h.insert("x-session", who.to_string().parse().unwrap());
+    let history = replay(State(pool), h, Path(game.c)).await.unwrap().0;
+    assert_eq!(history["history"][0]["scene"], legacy);
+    assert_eq!(history["history"][1]["scene"], turn);
+}
+
+#[test]
+fn group_history() {
+    let mut g = group_fixture();
+    g["action"] = json!("Abro a carta");
+    g["turns"]=json!((0..7).map(|i|json!({"place":"Farol","kind":"look","origin":"gm","action":i.to_string(),"text":if i==1{"A carta está aberta.".into()}else{"á".repeat(1500)},"messages":[{"role":"npc","speakerId":1,"name":"Lia","text":"é".repeat(1500)}]})).collect::<Vec<_>>());
+    let p = turn::prompt(
+        &g,
+        &Value::Null,
+        &Value::Null,
+        &json!([{"turn":1,"text":"é".repeat(1500)}]),
+    );
+    let data: Value = serde_json::from_str(p.rsplit_once("Dados: ").unwrap().1).unwrap();
+    let h = data["history"].as_array().unwrap();
+    assert_eq!(h.len(), 6);
+    assert_eq!(h[5]["messages"][0]["speakerId"], 1);
+    assert_eq!(h[5]["messages"][0]["name"], "Lia");
+    assert_eq!(p.matches("carta está aberta").count(), 1);
+    assert_eq!(data["memory"], json!([]));
+    let chars = data["earlierObservation"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .count()
+        + h.iter()
+            .flat_map(|t| std::iter::once(t).chain(t["messages"].as_array().into_iter().flatten()))
+            .map(|t| t["text"].as_str().unwrap().chars().count())
+            .sum::<usize>();
+    assert!(chars <= 9000);
+}

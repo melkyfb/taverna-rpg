@@ -183,17 +183,39 @@ pub(super) fn prompt_with(
         .iter()
         .rev()
         .map(|t| {
-            let text: String = t["text"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(remaining)
+            let mut take = |v: &Value| {
+                let text: String = v["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(remaining)
+                    .collect();
+                remaining -= text.chars().count();
+                text
+            };
+            let text = take(t);
+            let messages: Vec<_> = t["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| {
+                    let text = take(m);
+                    (!text.is_empty()).then(|| {
+                        json!({
+                            "role":m["role"],"name":m["name"],
+                            "speakerId":m["speakerId"],"text":text
+                        })
+                    })
+                })
                 .collect();
-            remaining -= text.chars().count();
-            json!({
+            let mut entry = json!({
                 "place":t["place"],"action":t["action"],"text":text,"speaker":t["speaker"],
                 "clue":t["clue"],"note":t["note"],"roll":t["roll"]
-            })
+            });
+            if !messages.is_empty() {
+                entry["messages"] = json!(messages);
+            }
+            entry
         })
         .collect();
     history.reverse();
@@ -205,7 +227,14 @@ pub(super) fn prompt_with(
             !m["turn"]
                 .as_u64()
                 .is_some_and(|n| n > start as u64 && n <= turns.len() as u64)
-                && !recent.iter().any(|t| t["text"] == m["text"])
+                && !recent.iter().any(|t| {
+                    t["text"] == m["text"]
+                        || t["messages"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|msg| msg["text"] == m["text"])
+                })
         })
         .collect();
     let observation = continuity::object_context(g).filter(|text| {
@@ -217,15 +246,25 @@ pub(super) fn prompt_with(
     // Reserve room for missing context by shortening the oldest snippets first.
     if let Some(excerpt) = observation {
         let mut excess = excerpt.chars().count().saturating_sub(remaining);
-        for turn in &mut history {
+        let mut shorten = |part: &mut Value| {
             if excess == 0 {
-                break;
+                return;
             }
-            let text = turn["text"].as_str().unwrap_or_default();
+            let text = part["text"].as_str().unwrap_or_default();
             let count = text.chars().count();
-            let keep = count.saturating_sub(excess);
-            turn["text"] = json!(text.chars().take(keep).collect::<String>());
+            part["text"] = json!(
+                text.chars()
+                    .take(count.saturating_sub(excess))
+                    .collect::<String>()
+            );
             excess = excess.saturating_sub(count);
+        };
+        for entry in &mut history {
+            shorten(entry);
+            if let Some(messages) = entry.get_mut("messages").and_then(Value::as_array_mut) {
+                messages.iter_mut().for_each(&mut shorten);
+                messages.retain(|m| m["text"] != "");
+            }
         }
     }
     let focus = if g["roll"].is_null() && intent(g) == "look" {
