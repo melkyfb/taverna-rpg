@@ -319,11 +319,49 @@ pub(super) fn public_safe(g: &Value, s: &str) -> bool {
             .join(" ")
     };
     let candidate = format!(" {} ", normalize(s));
+    let terms: std::collections::HashSet<_> = candidate.split_whitespace().collect();
     let copied = |field: &Value| {
         field.as_str().is_some_and(|text| {
             text.split(['.', '?', '!', '\n', ';', ':']).any(|part| {
                 let phrase = normalize(part);
-                !phrase.is_empty() && candidate.contains(&format!(" {phrase} "))
+                if phrase.is_empty() {
+                    return false;
+                }
+                if candidate.contains(&format!(" {phrase} ")) {
+                    return true;
+                }
+                // Protect isolated names, codes and secret values, without
+                // banning every ordinary word from a previous conversation.
+                let sensitive = group::internal(part)
+                    || phrase
+                        .split_whitespace()
+                        .any(|w| matches!(w, "senha" | "código" | "chave" | "segredo"));
+                part.split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .enumerate()
+                    .any(|(i, w)| {
+                        let lower = w.to_lowercase();
+                        let named = i > 0 && w.chars().next().is_some_and(char::is_uppercase);
+                        let code = w.chars().all(|c| c.is_uppercase() || c.is_numeric());
+                        let size = w.chars().count();
+                        terms.contains(lower.as_str())
+                            && ((size >= 2 && (named || code))
+                                || (size >= 3
+                                    && sensitive
+                                    && !matches!(
+                                        lower.as_str(),
+                                        "que"
+                                            | "uma"
+                                            | "com"
+                                            | "para"
+                                            | "por"
+                                            | "dos"
+                                            | "das"
+                                            | "não"
+                                            | "aos"
+                                            | "como"
+                                    )))
+                    })
             })
         })
     };
@@ -335,7 +373,8 @@ pub(super) fn public_safe(g: &Value, s: &str) -> bool {
         && !g["turns"].as_array().into_iter().flatten().any(|t| {
             let directed =
                 t["target"].is_number() || t["speaker"].is_string() || t["origin"] == "npc";
-            directed && (copied(&t["action"]) || copied(&t["text"]))
+            (directed && (copied(&t["action"]) || copied(&t["text"])))
+                || (t["action"].as_str().is_some_and(group::internal) && copied(&t["action"]))
         })
 }
 

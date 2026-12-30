@@ -20,6 +20,7 @@ pub(super) struct PublicScene {
 }
 #[derive(Serialize)]
 pub(super) struct Plan {
+    pub clipped: bool,
     pub speakers: Vec<Value>,
     pub audience: Vec<usize>,
     pub context: PublicScene,
@@ -118,7 +119,7 @@ fn narrator_only(text: &str) -> bool {
     lower.contains("você") || lower.contains("sabe")
 }
 
-fn internal(text: &str) -> bool {
+pub(super) fn internal(text: &str) -> bool {
     let lower = text.to_lowercase();
     [
         "pens",
@@ -194,6 +195,7 @@ pub(super) fn plan(before: &Value, accepted: &Value, raw: &Value, limit: u8) -> 
             return None;
         }
     }
+    let clipped = speakers.len() > usize::from(limit - 1);
     speakers.truncate(usize::from(limit - 1));
     let action = before["action"].as_str()?;
     let words = spoken(action);
@@ -217,6 +219,7 @@ pub(super) fn plan(before: &Value, accepted: &Value, raw: &Value, limit: u8) -> 
         return None;
     }
     Some(Plan {
+        clipped,
         speakers,
         audience,
         context: PublicScene {
@@ -239,6 +242,68 @@ pub(super) fn closing_prompt(context: &PublicScene) -> String {
         "Mestre, encerre a cena com uma observação pública sobre as falas, sem avançar o mundo. {RULES}: {}",
         json!(context)
     )
+}
+
+fn changes_scene(lower: &str) -> bool {
+    let words: Vec<_> = lower.split(|c: char| !c.is_alphanumeric()).collect();
+    let resource = words.iter().any(|w| {
+        matches!(
+            *w,
+            "saldo"
+                | "moeda"
+                | "moedas"
+                | "ouro"
+                | "inventário"
+                | "ameaça"
+                | "relógio"
+                | "vida"
+                | "xp"
+                | "nível"
+                | "pontos"
+        )
+    });
+    words.iter().any(|w| {
+        matches!(
+            *w,
+            "chega"
+                | "chegam"
+                | "chegou"
+                | "chegaram"
+                | "entra"
+                | "entram"
+                | "entrou"
+                | "entraram"
+                | "aparece"
+                | "aparecem"
+                | "apareceu"
+                | "apareceram"
+                | "surge"
+                | "surgem"
+                | "surgiu"
+                | "surgiram"
+        ) || resource
+            && [
+                "aument",
+                "diminu",
+                "subiu",
+                "sobe",
+                "baix",
+                "reduz",
+                "adicion",
+                "acrescent",
+                "ganh",
+                "perd",
+                "avanç",
+                "receb",
+                "dobr",
+                "alter",
+                "mud",
+                "somou",
+                "descont",
+            ]
+            .iter()
+            .any(|v| w.starts_with(v))
+    })
 }
 
 impl Plan {
@@ -271,6 +336,7 @@ impl Plan {
             || text.trim().is_empty()
             || text.chars().count() > 1500
             || text.contains(['\n', '\r', ':', '{', '}', '[', ']', '—', '*', '/'])
+            || changes_scene(&lower)
             || !turn::public_safe(g, text)
             || [
                 "ganha ",
@@ -318,6 +384,60 @@ pub(super) fn attach(turn: &mut Value, result: &GroupResult) {
         turn["audience"] = json!(result.audience);
         if let Some(words) = &result.public_action {
             turn["publicAction"] = json!(words);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Value {
+        let mut g = json!({"book":story::sample(false),"found":[],"at":0,"child":false,"present":0,"action":"Observo a ponte.","turns":[{"target":0,"action":"Na ponte do cais","text":"A senha é ESMERALDA"},{"action":"Penso em Rui."}]});
+        g["book"][4]["cast"][0]["profile"] = json!("Conhece o sinal TURMALINA na ponte.");
+        g
+    }
+    fn request(g: &Value, text: &str, limit: u8) -> Option<Plan> {
+        plan(
+            g,
+            &json!({"at":0,"phase":"ready","turns":[{},{},{"kind":"look","text":text}]}),
+            &json!({"speakers":[0,"gm"],"publicScene":text}),
+            limit,
+        )
+    }
+    #[test]
+    fn group_private_fragments() {
+        let sample = fixture();
+        assert!(request(&sample, "Chove na ponte.", 2).unwrap().clipped);
+        assert!(!request(&sample, "Chove na ponte.", 3).unwrap().clipped);
+        let g = fixture();
+        let mut p = request(&g, "Chove na ponte.", 4).unwrap();
+        for text in [
+            "Use esmeralda no portão.",
+            "Procure a turmalina.",
+            "Rui voltou.",
+        ] {
+            assert!(request(&g, text, 4).is_none(), "{text}");
+            assert!(p.push(&g, json!({"text":text})).is_err());
+        }
+        assert!(p.context.messages.is_empty());
+        p.push(&g, json!({"text":"A ponte leva até o cais."}))
+            .unwrap();
+    }
+    #[test]
+    fn group_effects_and_arrivals() {
+        let g = fixture();
+        let mut p = request(&g, "Chove na ponte.", 4).unwrap();
+        for _ in 0..2 {
+            for text in [
+                "Seu saldo aumentou em 10 moedas.",
+                "A ameaça diminui.",
+                "O guarda chega à sala.",
+                "Dois viajantes entram no salão.",
+            ] {
+                assert!(p.push(&g, json!({"text":text})).is_err(), "{text}");
+            }
+            p.push(&g, json!({"text":"O céu ainda está cinza."}))
+                .unwrap();
         }
     }
 }
