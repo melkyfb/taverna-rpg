@@ -376,51 +376,12 @@ async fn adventure_recovery() {
 #[tokio::test]
 #[ignore = "requires disposable TEST_DATABASE_URL"]
 async fn scene_recovery() {
-    let url = std::env::var("TEST_DATABASE_URL").unwrap();
-    let db = PgPool::connect(&url).await.unwrap();
-    let schema = format!("test_{}", Id::new_v4().simple());
-    query(&format!("create schema {schema}"))
-        .execute(&db)
-        .await
-        .unwrap();
-    let opt = url
-        .parse::<PgConnectOptions>()
-        .unwrap()
-        .options([("search_path", &schema)]);
-    let p = PgPool::connect_with(opt).await.unwrap();
-    sqlx::raw_sql(include_str!("../../schema.sql"))
-        .execute(&p)
-        .await
-        .unwrap();
-    let who = Id::new_v4();
-    let c = Id::new_v4();
-    let actor = Id::new_v4();
-    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
-        .bind(c)
-        .bind(who)
-        .bind(json!({"participants":[],"audience":"adulto"}))
-        .execute(&p)
-        .await
-        .unwrap();
-    query("insert into actors(c,id) values($1,$2)")
-        .bind(c)
-        .bind(actor)
-        .execute(&p)
-        .await
-        .unwrap();
-    query("insert into sheets values($1,$2,$3)")
-        .bind(c)
-        .bind(actor)
-        .bind(json!({"name":"Lua","skills":["Equilíbrio"],"role":"Guia","gold":99,"level":1,"hp":10,"max":10,"conditions":[],"system":"D20","stats":[10,10,10,10,10,10]}))
-        .execute(&p)
-        .await
-        .unwrap();
-    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns").execute(&p).await.unwrap();
+    let (db, p, schema) = scene_db().await;
     let mut book = story::sample(false);
     // The first goal is public from PR 9. Future goals and all criteria stay private.
     book[1][1]["goal"] = json!("sentinelaSecreta");
     book[1][0]["when"] = json!("sentinelaSecretaCritério");
-    query("insert into dossiers(c,mock,version,input,destination,revision,model,state,parts,batch,lease,expires) values($1,false,1,'{}','',gen_random_uuid(),'mestre','ready',$2,gen_random_uuid(),gen_random_uuid(),now())").bind(c).bind(book).execute(&p).await.unwrap();
+    let (who, c) = scene_campaign(&p, book).await;
     let hits = Arc::new(AtomicUsize::new(0));
     let count = hits.clone();
     let base=serve(Router::new().route("/chat/completions",post(move|Json(body):Json<Value>|{
@@ -1969,4 +1930,363 @@ fn group_history() {
             .map(|t| t["text"].as_str().unwrap().chars().count())
             .sum::<usize>();
     assert!(chars <= 9000);
+}
+
+async fn scene_db() -> (PgPool, PgPool, String) {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap();
+    let db = PgPool::connect(&url).await.unwrap();
+    let schema = format!("test_{}", Id::new_v4().simple());
+    query(&format!("create schema {schema}"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let opt = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", &schema)]);
+    let p = PgPool::connect_with(opt).await.unwrap();
+    sqlx::raw_sql(include_str!("../../schema.sql"))
+        .execute(&p)
+        .await
+        .unwrap();
+    (db, p, schema)
+}
+async fn scene_campaign(p: &PgPool, book: Value) -> (Id, Id) {
+    let who = Id::new_v4();
+    let c = Id::new_v4();
+    let actor = Id::new_v4();
+    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
+        .bind(c)
+        .bind(who)
+        .bind(json!({"participants":[],"audience":"adulto"}))
+        .execute(p)
+        .await
+        .unwrap();
+    query("insert into actors(c,id) values($1,$2)")
+        .bind(c)
+        .bind(actor)
+        .execute(p)
+        .await
+        .unwrap();
+    query("insert into sheets values($1,$2,$3)")
+        .bind(c)
+        .bind(actor)
+        .bind(json!({"name":"Lua","skills":["Equilíbrio"],"role":"Guia","gold":99,"level":1,"hp":10,"max":10,"conditions":[],"system":"D20","stats":[10,10,10,10,10,10]}))
+        .execute(p)
+        .await
+        .unwrap();
+    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns where id=$1").bind(c).execute(p).await.unwrap();
+    query("insert into dossiers(c,mock,version,input,destination,revision,model,state,parts,batch,lease,expires) values($1,false,1,'{}','',gen_random_uuid(),'mestre','ready',$2,gen_random_uuid(),gen_random_uuid(),now())").bind(c).bind(book).execute(p).await.unwrap();
+    (who, c)
+}
+use tokio::sync::{mpsc, oneshot};
+type Call = (Value, oneshot::Sender<Value>);
+struct GroupApi {
+    url: String,
+    session: String,
+    c: Id,
+}
+impl GroupApi {
+    async fn new(p: &PgPool, cfg: Provider) -> Self {
+        let (who, c) = scene_campaign(p, group_fixture()["book"].clone()).await;
+        let api = serve(scene::routes().layer(Extension(cfg)).with_state(p.clone())).await;
+        Self {
+            url: format!("{api}/api/campaigns/{c}/scene"),
+            session: who.to_string(),
+            c,
+        }
+    }
+    async fn state(&self, cmd: Option<&Value>) -> Value {
+        let client = reqwest::Client::new();
+        let req = match cmd {
+            Some(a) => client.post(&self.url).json(a),
+            None => client.get(&self.url),
+        };
+        req.header("x-session", &self.session)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+    async fn start(&self, limit: u8, talk: bool) -> Value {
+        let s = self.state(None).await;
+        let mut cmd = json!({"id":Id::new_v4(),"revision":s["revision"],"version":s["version"],"seq":s["seq"],"kind":"open","confirmed":true,"text":"","groupLimit":limit});
+        if talk {
+            cmd["kind"] = json!("talk");
+            cmd["target"] = json!(0);
+            cmd["text"] = json!("Olá");
+        }
+        assert_eq!(self.state(Some(&cmd)).await["phase"], "running");
+        cmd
+    }
+    async fn done(&self) -> Value {
+        for _ in 0..200 {
+            let s = self.state(None).await;
+            if s["phase"] != "running" {
+                assert_eq!(s["phase"], "ready", "{s}");
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("still running")
+    }
+}
+async fn scene_server() -> (Config, mpsc::Receiver<Call>) {
+    let (tx, rx) = mpsc::channel(8);
+    let base = serve(Router::new().route(
+        "/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                let (reply, wait) = oneshot::channel();
+                tx.send((body, reply)).await.unwrap();
+                Json(wait.await.unwrap_or_default())
+            }
+        }),
+    ))
+    .await;
+    (provider::fixture(&base), rx)
+}
+async fn next_call(rx: &mut mpsc::Receiver<Call>, model: &str) -> Call {
+    let (body, reply) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("missing generation")
+        .unwrap();
+    assert_eq!(body["model"], model);
+    (body, reply)
+}
+fn narration(last: Value) -> Value {
+    json!({"kind":"look","text":"Uma luz ilumina a ponte. O vento sopra.","group":{"speakers":[0,1,last],"publicScene":"Uma luz ilumina a ponte."}})
+}
+fn answer(raw: Value) -> Value {
+    json!({"choices":[{"message":{"content":raw.to_string()}}],"usage":{"prompt_tokens":2,"completion_tokens":3}})
+}
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn group_sequence() {
+    let (db, p, schema) = scene_db().await;
+    let (cfg, mut rx) = scene_server().await;
+    let cfg = Arc::new(cfg);
+    for (mode, limit, count) in [
+        ("normal", 2, 2),
+        ("normal", 1, 1),
+        ("normal", 3, 3),
+        ("normal", 4, 4),
+        ("close", 4, 4),
+        ("invalid", 4, 2),
+        ("truncated", 4, 3),
+        ("timeout", 4, 3),
+        ("absent", 4, 1),
+        ("single", 4, 1),
+    ] {
+        let api = GroupApi::new(&p, cfg.clone()).await;
+        let cmd = api.start(limit, false).await;
+        let raw = match mode {
+            "single" => json!({"kind":"look","text":"Há luz na praia."}),
+            "absent" => narration(json!(3)),
+            "close" => narration(json!("gm")),
+            _ => narration(json!(0)),
+        };
+        next_call(&mut rx, "mestre")
+            .await
+            .1
+            .send(answer(raw))
+            .unwrap();
+        for i in 1..count {
+            let closing = mode == "close" && i == 3;
+            let (body, reply) = next_call(&mut rx, if closing { "mestre" } else { "ator" }).await;
+            assert_eq!(body["max_tokens"], 496);
+            let prompt = body.to_string();
+            assert!(!prompt.contains("vento sopra"));
+            assert_eq!(prompt.contains("SEGREDO_A"), !closing && i != 2);
+            assert_eq!(prompt.contains("SEGREDO_B"), i == 2);
+            assert_eq!(prompt.contains("Tenha cuidado"), i > 1);
+            let mut res = answer(
+                json!({"text":(["","Tenha cuidado com as pedras.","Conheço outro caminho.","Vamos então."][i])}),
+            );
+            if mode == "invalid" {
+                res = answer(json!({"text":"Recebe ouro.","gold":10}));
+            }
+            if i == 2 && mode == "truncated" {
+                res["choices"][0]["finish_reason"] = json!("length");
+            }
+            if i == 2 && mode == "timeout" {
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+            }
+            let _ = reply.send(res);
+        }
+        let s = api.done().await;
+        let turn = &s["turns"][0];
+        assert_eq!(turn["generationCount"], count);
+        let failed = matches!(mode, "invalid" | "truncated" | "timeout");
+        if failed {
+            assert_eq!(turn["stopReason"], mode);
+        }
+        if mode == "invalid" {
+            assert!(turn["audience"].is_null());
+        }
+        if mode == "close" {
+            assert_eq!(turn["messages"][2]["role"], "gm");
+        }
+        assert_eq!(
+            turn["messages"].as_array().map_or(0, Vec::len),
+            count - 1 - usize::from(failed)
+        );
+        assert_eq!(api.state(Some(&cmd)).await, s);
+        assert_eq!(s["usage"]["partial"], mode == "timeout");
+        assert_eq!(
+            s["usage"]["tokens"],
+            5 * (count - usize::from(mode == "timeout"))
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("x-session", api.session.parse().unwrap());
+        let history = replay(State(p.clone()), headers, Path(api.c))
+            .await
+            .unwrap()
+            .0;
+        let mut expected = turn.clone();
+        expected.as_object_mut().unwrap().remove("recoverable");
+        assert_eq!(history["history"][0]["scene"], expected);
+        if mode == "single" {
+            api.start(4, true).await;
+            next_call(&mut rx, "ator")
+                .await
+                .1
+                .send(answer(json!({"kind":"talk","text":"Olá, viajante."})))
+                .unwrap();
+            assert_eq!(api.done().await["turns"][1]["generationCount"], 1);
+        }
+        assert!(rx.is_empty());
+    }
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn group_recovery() {
+    let (db, p, schema) = scene_db().await;
+    let (cfg, mut rx) = scene_server().await;
+    let cfg = Arc::new(cfg);
+    for mode in ["expired", "revision", "reset", "delete"] {
+        let api = GroupApi::new(&p, cfg.clone()).await;
+        let assets = || {
+            query_scalar::<_,Value>("select jsonb_build_array(body,(select count(*) from items where c=$1)) from sheets where c=$1").bind(api.c).fetch_one(&p)
+        };
+        let before = assets().await.unwrap();
+        api.start(4, false).await;
+        next_call(&mut rx, "mestre")
+            .await
+            .1
+            .send(answer(narration(json!(0))))
+            .unwrap();
+        next_call(&mut rx, "ator")
+            .await
+            .1
+            .send(answer(json!({"text":"Tenha cuidado."})))
+            .unwrap();
+        let late = next_call(&mut rx, "ator").await.1;
+        let pending = api.state(None).await;
+        assert!(!pending.to_string().contains("Tenha cuidado"));
+        assert_eq!(pending["turns"], json!([]));
+        assert_eq!(
+            query_scalar::<_, i64>("select count(*) from memories where c=$1")
+                .bind(api.c)
+                .fetch_one(&p)
+                .await
+                .unwrap(),
+            0
+        );
+        let sql = match mode {
+            "expired" => "update scenes set expires=now() where c=$1",
+            "revision" => "update scenes set revision=gen_random_uuid() where c=$1",
+            "reset" => "delete from scenes where c=$1",
+            _ => "delete from campaigns where id=$1",
+        };
+        query(sql).bind(api.c).execute(&p).await.unwrap();
+        if mode == "expired" {
+            let (a, b) = tokio::join!(api.state(None), api.state(None));
+            assert_eq!(a, b);
+            assert_eq!(a["turns"][0]["messages"][0]["text"], "Tenha cuidado.");
+            assert_eq!(a["turns"][0]["stopReason"], "interrupted");
+            assert_eq!(a["turns"][0]["generationCount"], 3);
+            assert_eq!(a["journal"]["gold"], 99);
+            assert_eq!(assets().await.unwrap(), before);
+            // Opening initializes the hidden clock at segment one.
+            let clock: Value = query_scalar("select game->'clock' from scenes where c=$1")
+                .bind(api.c)
+                .fetch_one(&p)
+                .await
+                .unwrap();
+            assert_eq!(clock, 1);
+        } else if mode == "revision" {
+            assert_eq!(api.state(None).await["phase"], "paused");
+        }
+        late.send(answer(json!({"text":"Cheguei tarde."}))).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(rx.is_empty());
+        let published_events: i64 =
+            query_scalar("select count(*) from events where kind='scene' and c=$1")
+                .bind(api.c)
+                .fetch_one(&p)
+                .await
+                .unwrap();
+        if mode == "expired" {
+            assert_eq!(published_events, 1);
+        } else {
+            assert_eq!(published_events, 0);
+        }
+    }
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn group_quota() {
+    let (db, p, schema) = scene_db().await;
+    let (mut cfg, mut rx) = scene_server().await;
+    cfg.scene_budget = 3;
+    let cfg = Arc::new(cfg);
+    let a = GroupApi::new(&p, cfg.clone()).await;
+    let b = GroupApi::new(&p, cfg).await;
+    tokio::join!(a.start(4, false), b.start(4, false));
+    for _ in 0..2 {
+        next_call(&mut rx, "mestre")
+            .await
+            .1
+            .send(answer(narration(json!(0))))
+            .unwrap();
+    }
+    next_call(&mut rx, "ator")
+        .await
+        .1
+        .send(answer(json!({"text":"Tenha cuidado."})))
+        .unwrap();
+    let (a, b) = tokio::join!(a.done(), b.done());
+    assert_eq!(a["remaining"], 0);
+    let turns = [&a["turns"][0], &b["turns"][0]];
+    assert_eq!(
+        turns
+            .iter()
+            .map(|t| t["generationCount"].as_u64().unwrap())
+            .sum::<u64>(),
+        3
+    );
+    assert!(turns.iter().any(|t| t["stopReason"] == "quota"));
+    assert!(rx.is_empty());
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
 }

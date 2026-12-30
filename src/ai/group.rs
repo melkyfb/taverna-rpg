@@ -58,6 +58,7 @@ pub(super) fn accept_initial(
         .filter(|_| {
             eligible(g, limit)
                 && raw["kind"] == "look"
+                && raw["risk"] != true
                 && raw["resolved"] != true
                 && raw["appearance"].is_null()
                 && raw["expansion"].is_null()
@@ -241,10 +242,6 @@ pub(super) fn closing_prompt(context: &PublicScene) -> String {
 }
 
 impl Plan {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the sequential scene worker in task 4")
-    )]
     pub async fn prompt(&self, p: &PgPool, game: &scene::Game) -> Option<(String, bool)> {
         let speaker = self.speakers.get(self.context.messages.len())?;
         if speaker == "gm" {
@@ -263,10 +260,6 @@ impl Plan {
         Some((agent_prompt(&person, &recall, &self.context), true))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the sequential scene worker in task 4")
-    )]
     pub fn push(&mut self, g: &Value, raw: Value) -> Result<(), &'static str> {
         let speaker = self
             .speakers
@@ -307,10 +300,6 @@ impl Plan {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the sequential scene worker in task 4")
-)]
 pub(super) struct GroupResult {
     pub audience: Vec<usize>,
     pub public_action: Option<String>,
@@ -319,10 +308,6 @@ pub(super) struct GroupResult {
     pub stop_reason: Option<String>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the sequential scene worker in task 4")
-)]
 pub(super) fn attach(turn: &mut Value, result: &GroupResult) {
     turn["generationCount"] = json!(result.generation_count);
     if let Some(reason) = &result.stop_reason {
