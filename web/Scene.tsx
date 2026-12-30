@@ -312,7 +312,7 @@ export function Scene({
           maxCalls > 1 &&
           (kind === "open" || kind === "act") &&
           target == null
-            ? maxCalls
+            ? allowed
             : undefined,
         embed: s.vectors.available && embed === s.revision,
         id: crypto.randomUUID(),
@@ -450,8 +450,10 @@ export function Scene({
         </label>
       )}
       <p>
+        {allowed && allowed > maxCalls &&
+          `Você autorizou até ${allowed} gerações por envio ao Mestre. `}
         {maxCalls > 1
-          ? `Em grupo, até ${maxCalls} gerações por envio ao Mestre. Os presentes podem ouvir trechos públicos da ação e da cena. Sem grupo ou em mensagem individual, até 1 geração.`
+          ? `Em grupo, agora são possíveis até ${maxCalls} gerações por envio ao Mestre. Os presentes podem ouvir trechos públicos da ação e da cena. Sem grupo ou em mensagem individual, até 1 geração.`
           : maxCalls === 1
             ? "Agora, até 1 geração por envio."
             : "Cota diária esgotada."}{" "}
