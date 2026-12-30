@@ -1797,3 +1797,55 @@ fn group_privacy_copied_thought() {
         .is_none()
     );
 }
+
+#[test]
+fn group_privacy_short_names_and_direct_questions() {
+    let mut g = group_fixture();
+    g["present"] = json!(0);
+    let accepted = json!({"at":0,"phase":"ready","turns":[{"kind":"look","text":"Rui chegou."}]});
+    for (question, tail) in [
+        ("Quem veio?", " Penso em Rui."),
+        ("Vocês sabem quem veio?", ""),
+    ] {
+        g["action"] = json!(format!("Pergunto aos dois: {question}{tail}"));
+        let p = group::plan(
+            &g,
+            &accepted,
+            &json!({"speakers":[0],"publicAction":question,"publicScene":"Rui chegou."}),
+            4,
+        )
+        .unwrap();
+        assert_eq!(p.context.public_action.as_deref(), Some(question));
+        assert_eq!(p.context.public_scene.is_none(), !tail.is_empty());
+    }
+}
+
+#[test]
+fn group_privacy_rejects_private_copies() {
+    let mut g = group_fixture();
+    g["present"] = json!(0);
+    g["action"] = json!("Observo o cais.");
+    g["turns"] = json!([{"target":0,"action":"Bilhete azul.","text":"Código do portão."},{"speaker":"Lia","text":"Mensagem antiga."}]);
+    let make = |text: &str| {
+        let accepted = json!({"at":0,"phase":"ready","turns":[{},{},{"kind":"look","text":text}]});
+        group::plan(
+            &g,
+            &accepted,
+            &json!({"speakers":[0,1,"gm"],"publicScene":text}),
+            4,
+        )
+    };
+    let mut plan = make("Chove no cais.").unwrap();
+    for private in [
+        "SEGREDO_A",
+        "SEGREDO_B",
+        "PLANO_B",
+        "O bilhete azul sumiu.",
+        "Código do portão!",
+        "Mensagem antiga.",
+    ] {
+        assert!(plan.push(&g, json!({"text":private})).is_err(), "{private}");
+        assert!(make(private).is_none(), "{private}");
+    }
+    assert!(plan.context.messages.is_empty());
+}

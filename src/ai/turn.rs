@@ -267,7 +267,37 @@ pub(super) fn safe(g: &Value, s: &str) -> bool {
 }
 
 pub(super) fn public_safe(g: &Value, s: &str) -> bool {
-    safe_for(g, s, true)
+    if !safe_for(g, s, true) {
+        return false;
+    }
+    // Compare complete words so punctuation and case changes do not turn
+    // a private sentence into a public one. Ignore missing/empty fields.
+    let normalize = |text: &str| {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let candidate = format!(" {} ", normalize(s));
+    let copied = |field: &Value| {
+        field.as_str().is_some_and(|text| {
+            text.split(['.', '?', '!', '\n', ';', ':']).any(|part| {
+                let phrase = normalize(part);
+                !phrase.is_empty() && candidate.contains(&format!(" {phrase} "))
+            })
+        })
+    };
+    !world(g)["cast"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|n| copied(&n["profile"]) || copied(&n["motive"]))
+        && !g["turns"].as_array().into_iter().flatten().any(|t| {
+            let directed =
+                t["target"].is_number() || t["speaker"].is_string() || t["origin"] == "npc";
+            directed && (copied(&t["action"]) || copied(&t["text"]))
+        })
 }
 
 fn safe_for(g: &Value, s: &str, public: bool) -> bool {

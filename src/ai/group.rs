@@ -96,7 +96,7 @@ fn spoken(source: &str) -> Option<&str> {
     Some(words.trim())
 }
 
-fn excerpt(g: &Value, source: &str, claim: Option<String>) -> Option<String> {
+fn excerpt(g: &Value, source: &str, claim: Option<String>, speech: bool) -> Option<String> {
     let claim = claim?.trim().to_owned();
     let sentence = source.split_inclusive(['.', '!', '?', '\n']).next()?.trim();
     if claim.is_empty()
@@ -106,10 +106,15 @@ fn excerpt(g: &Value, source: &str, claim: Option<String>) -> Option<String> {
     {
         return None;
     }
-    if internal(&claim) {
+    if internal(&claim) || (!speech && narrator_only(&claim)) {
         return None;
     }
     Some(claim)
+}
+
+fn narrator_only(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("você") || lower.contains("sabe")
 }
 
 fn internal(text: &str) -> bool {
@@ -148,8 +153,6 @@ fn internal(text: &str) -> bool {
         "sem dizer",
         "para mim",
         "para si",
-        "sabe",
-        "você",
     ]
     .iter()
     .any(|s| lower.contains(s))
@@ -191,18 +194,24 @@ pub(super) fn plan(before: &Value, accepted: &Value, raw: &Value, limit: u8) -> 
         }
     }
     speakers.truncate(usize::from(limit - 1));
-    let public_action =
-        spoken(before["action"].as_str()?).and_then(|s| excerpt(before, s, public_action));
-    // Do not let narration echo private words from a mixed action.
     let action = before["action"].as_str()?;
-    let public_scene = excerpt(before, turn["text"].as_str()?, public_scene).filter(|scene| {
-        let lower = scene.to_lowercase();
-        !action
-            .split(['.', '!', '?', '\n'])
-            .filter(|part| internal(part))
-            .flat_map(|part| part.split(|c: char| !c.is_alphanumeric()))
-            .any(|word| word.chars().count() >= 4 && lower.contains(&word.to_lowercase()))
-    });
+    let words = spoken(action);
+    let public_action = words.and_then(|s| excerpt(before, s, public_action, true));
+    // A mixed action can be echoed in the narration, even as a single name.
+    // Keep only the verified utterance in that case.
+    let mixed = internal(action)
+        || (words.is_none() && narrator_only(action))
+        || words
+            .unwrap_or(action)
+            .trim()
+            .split_inclusive(['.', '!', '?', '\n'])
+            .nth(1)
+            .is_some();
+    let public_scene = if mixed {
+        None
+    } else {
+        excerpt(before, turn["text"].as_str()?, public_scene, false)
+    };
     if public_action.is_none() && public_scene.is_none() {
         return None;
     }
