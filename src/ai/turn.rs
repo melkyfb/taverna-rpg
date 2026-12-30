@@ -183,17 +183,39 @@ pub(super) fn prompt_with(
         .iter()
         .rev()
         .map(|t| {
-            let text: String = t["text"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(remaining)
+            let mut take = |v: &Value| {
+                let text: String = v["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(remaining)
+                    .collect();
+                remaining -= text.chars().count();
+                text
+            };
+            let text = take(t);
+            let messages: Vec<_> = t["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| {
+                    let text = take(m);
+                    (!text.is_empty()).then(|| {
+                        json!({
+                            "role":m["role"],"name":m["name"],
+                            "speakerId":m["speakerId"],"text":text
+                        })
+                    })
+                })
                 .collect();
-            remaining -= text.chars().count();
-            json!({
+            let mut entry = json!({
                 "place":t["place"],"action":t["action"],"text":text,"speaker":t["speaker"],
                 "clue":t["clue"],"note":t["note"],"roll":t["roll"]
-            })
+            });
+            if !messages.is_empty() {
+                entry["messages"] = json!(messages);
+            }
+            entry
         })
         .collect();
     history.reverse();
@@ -205,7 +227,14 @@ pub(super) fn prompt_with(
             !m["turn"]
                 .as_u64()
                 .is_some_and(|n| n > start as u64 && n <= turns.len() as u64)
-                && !recent.iter().any(|t| t["text"] == m["text"])
+                && !recent.iter().any(|t| {
+                    t["text"] == m["text"]
+                        || t["messages"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|msg| msg["text"] == m["text"])
+                })
         })
         .collect();
     let observation = continuity::object_context(g).filter(|text| {
@@ -217,15 +246,25 @@ pub(super) fn prompt_with(
     // Reserve room for missing context by shortening the oldest snippets first.
     if let Some(excerpt) = observation {
         let mut excess = excerpt.chars().count().saturating_sub(remaining);
-        for turn in &mut history {
+        let mut shorten = |part: &mut Value| {
             if excess == 0 {
-                break;
+                return;
             }
-            let text = turn["text"].as_str().unwrap_or_default();
+            let text = part["text"].as_str().unwrap_or_default();
             let count = text.chars().count();
-            let keep = count.saturating_sub(excess);
-            turn["text"] = json!(text.chars().take(keep).collect::<String>());
+            part["text"] = json!(
+                text.chars()
+                    .take(count.saturating_sub(excess))
+                    .collect::<String>()
+            );
             excess = excess.saturating_sub(count);
+        };
+        for entry in &mut history {
+            shorten(entry);
+            if let Some(messages) = entry.get_mut("messages").and_then(Value::as_array_mut) {
+                messages.iter_mut().for_each(&mut shorten);
+                messages.retain(|m| m["text"] != "");
+            }
         }
     }
     let focus = if g["roll"].is_null() && intent(g) == "look" {
@@ -263,6 +302,83 @@ pub(super) fn prompt_with(
     )
 }
 pub(super) fn safe(g: &Value, s: &str) -> bool {
+    safe_for(g, s, false)
+}
+
+pub(super) fn public_safe(g: &Value, s: &str) -> bool {
+    if !safe_for(g, s, true) {
+        return false;
+    }
+    // Compare complete words so punctuation and case changes do not turn
+    // a private sentence into a public one. Ignore missing/empty fields.
+    let normalize = |text: &str| {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let candidate = format!(" {} ", normalize(s));
+    let terms: std::collections::HashSet<_> = candidate.split_whitespace().collect();
+    let copied = |field: &Value| {
+        field.as_str().is_some_and(|text| {
+            text.split(['.', '?', '!', '\n', ';', ':']).any(|part| {
+                let phrase = normalize(part);
+                if phrase.is_empty() {
+                    return false;
+                }
+                if candidate.contains(&format!(" {phrase} ")) {
+                    return true;
+                }
+                // Protect isolated names, codes and secret values, without
+                // banning every ordinary word from a previous conversation.
+                let sensitive = group::internal(part)
+                    || phrase
+                        .split_whitespace()
+                        .any(|w| matches!(w, "senha" | "código" | "chave" | "segredo"));
+                part.split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .enumerate()
+                    .any(|(i, w)| {
+                        let lower = w.to_lowercase();
+                        let named = i > 0 && w.chars().next().is_some_and(char::is_uppercase);
+                        let code = w.chars().all(|c| c.is_uppercase() || c.is_numeric());
+                        let size = w.chars().count();
+                        terms.contains(lower.as_str())
+                            && ((size >= 2 && (named || code))
+                                || (size >= 3
+                                    && sensitive
+                                    && !matches!(
+                                        lower.as_str(),
+                                        "que"
+                                            | "uma"
+                                            | "com"
+                                            | "para"
+                                            | "por"
+                                            | "dos"
+                                            | "das"
+                                            | "não"
+                                            | "aos"
+                                            | "como"
+                                    )))
+                    })
+            })
+        })
+    };
+    !world(g)["cast"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|n| copied(&n["profile"]) || copied(&n["motive"]))
+        && !g["turns"].as_array().into_iter().flatten().any(|t| {
+            let directed =
+                t["target"].is_number() || t["speaker"].is_string() || t["origin"] == "npc";
+            (directed && (copied(&t["action"]) || copied(&t["text"])))
+                || (t["action"].as_str().is_some_and(group::internal) && copied(&t["action"]))
+        })
+}
+
+fn safe_for(g: &Value, s: &str, public: bool) -> bool {
     let normalize = |s: &str| {
         s.split_whitespace()
             .collect::<Vec<_>>()
@@ -302,7 +418,10 @@ pub(super) fn safe(g: &Value, s: &str) -> bool {
         }
     }
     let j = &g["journal"];
-    let gm = g["target"].is_null();
+    if public {
+        hidden.extend([&j["objective"], &j["goal"]]);
+    }
+    let gm = !public && g["target"].is_null();
     if !gm {
         for (i, place) in world(g)["places"].as_array().unwrap().iter().enumerate() {
             if !world::known(g, i) {

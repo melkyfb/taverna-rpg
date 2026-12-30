@@ -376,51 +376,12 @@ async fn adventure_recovery() {
 #[tokio::test]
 #[ignore = "requires disposable TEST_DATABASE_URL"]
 async fn scene_recovery() {
-    let url = std::env::var("TEST_DATABASE_URL").unwrap();
-    let db = PgPool::connect(&url).await.unwrap();
-    let schema = format!("test_{}", Id::new_v4().simple());
-    query(&format!("create schema {schema}"))
-        .execute(&db)
-        .await
-        .unwrap();
-    let opt = url
-        .parse::<PgConnectOptions>()
-        .unwrap()
-        .options([("search_path", &schema)]);
-    let p = PgPool::connect_with(opt).await.unwrap();
-    sqlx::raw_sql(include_str!("../../schema.sql"))
-        .execute(&p)
-        .await
-        .unwrap();
-    let who = Id::new_v4();
-    let c = Id::new_v4();
-    let actor = Id::new_v4();
-    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
-        .bind(c)
-        .bind(who)
-        .bind(json!({"participants":[],"audience":"adulto"}))
-        .execute(&p)
-        .await
-        .unwrap();
-    query("insert into actors(c,id) values($1,$2)")
-        .bind(c)
-        .bind(actor)
-        .execute(&p)
-        .await
-        .unwrap();
-    query("insert into sheets values($1,$2,$3)")
-        .bind(c)
-        .bind(actor)
-        .bind(json!({"name":"Lua","skills":["Equilíbrio"],"role":"Guia","gold":99,"level":1,"hp":10,"max":10,"conditions":[],"system":"D20","stats":[10,10,10,10,10,10]}))
-        .execute(&p)
-        .await
-        .unwrap();
-    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns").execute(&p).await.unwrap();
+    let (db, p, schema) = scene_db().await;
     let mut book = story::sample(false);
     // The first goal is public from PR 9. Future goals and all criteria stay private.
     book[1][1]["goal"] = json!("sentinelaSecreta");
     book[1][0]["when"] = json!("sentinelaSecretaCritério");
-    query("insert into dossiers(c,mock,version,input,destination,revision,model,state,parts,batch,lease,expires) values($1,false,1,'{}','',gen_random_uuid(),'mestre','ready',$2,gen_random_uuid(),gen_random_uuid(),now())").bind(c).bind(book).execute(&p).await.unwrap();
+    let (who, c) = scene_campaign(&p, book).await;
     let hits = Arc::new(AtomicUsize::new(0));
     let count = hits.clone();
     let base=serve(Router::new().route("/chat/completions",post(move|Json(body):Json<Value>|{
@@ -1633,4 +1594,783 @@ fn pace_expansion_sentence() {
             assert!(!p.contains("palavras"));
         }
     }
+}
+
+fn group_fixture() -> Value {
+    let mut g = json!({"book":story::sample(false),"child":false,"at":0,"found":[],"turns":[],"action":"","serial":1});
+    progress::init(&mut g, &json!(1));
+    g["book"][4]["cast"] = json!([
+        {"place":0,"name":"Lia","profile":"SEGREDO_A","motive":"PLANO_A"},
+        {"place":0,"name":"Lia","profile":"SEGREDO_B","motive":"PLANO_B"},
+        {"place":0,"name":"Ana"},{"place":1,"name":"Tom"}]);
+    g
+}
+
+#[test]
+fn group_plan() {
+    let g = group_fixture();
+    let text = "Uma luz ilumina a ponte.";
+    for (speakers, count) in [
+        (json!([0]), 1),
+        (json!([0, 1]), 2),
+        (json!([0, 1, 0]), 3),
+        (json!([0, 1, "gm"]), 3),
+        (json!([0, 0]), 0),
+        (json!([0, 1, 2]), 0),
+        (json!([0, 3]), 0),
+        (json!([4]), 0),
+        (json!(["gm"]), 0),
+        (json!([0, "gm", 1]), 0),
+        (json!("Lia"), 0),
+        (json!([0, 1, 0, 1]), 0),
+    ] {
+        for limit in 1..=4 {
+            let mut next = g.clone();
+            let raw =
+                json!({"kind":"look","text":text,"group":{"speakers":speakers,"publicScene":text}});
+            let plan = group::accept_initial(
+                &mut next,
+                raw,
+                &Value::Null,
+                &pace::select(&g, &Value::Null, 2048),
+                limit,
+            )
+            .unwrap();
+            assert_eq!(next["turns"][0]["text"], text);
+            assert_eq!(
+                plan.map_or(0, |p| p.speakers.len()),
+                count.min(limit as usize - 1),
+                "{speakers}"
+            );
+        }
+    }
+}
+
+#[test]
+fn group_privacy() {
+    let mut g = group_fixture();
+    g["action"] = json!("Pergunto aos dois: Quem assinou? Penso em OCULTO.");
+    g["journal"]["objective"] = json!("CADERNO");
+    g["turns"] = json!([{"target":1,"text":"PRIVADO_B"}]);
+    g["present"] = json!(0);
+    let accepted = json!({"at":0,"phase":"ready","turns":[{},{"kind":"look","text":"Chove no cais. Só você nota o sinal."}]});
+    let make = |action: &str, scene: &str| {
+        group::plan(
+            &g,
+            &accepted,
+            &json!({"speakers":[0,1],"publicAction":action,"publicScene":scene}),
+            4,
+        )
+    };
+    for bad in [
+        "OCULTO",
+        "Penso em OCULTO.",
+        "Quem assinou? Penso em OCULTO.",
+        "invenção",
+    ] {
+        assert!(make(bad, "").is_none());
+    }
+    assert!(make("", "Só você nota o sinal.").is_none());
+    let mut plan = make("Quem assinou?", "Chove no cais.").unwrap();
+    let prompt = group::agent_prompt(&g["book"][4]["cast"][0], &json!([]), &plan.context);
+    assert!(prompt.contains("SEGREDO_A") && prompt.contains("Quem assinou?"));
+    for bad in [
+        "SEGREDO_B",
+        "PLANO_A",
+        "OCULTO",
+        "CADERNO",
+        "PRIVADO_B",
+        "sinal",
+    ] {
+        assert!(!prompt.contains(bad));
+    }
+    for bad in [
+        json!({"text":"Oi","gold":1}),
+        json!({"text":"Lia: oi"}),
+        json!({"text":"PLANO_A"}),
+        json!({"text":"Você ganha 10 moedas."}),
+        json!({"text":"x".repeat(1501)}),
+    ] {
+        assert!(plan.push(&g, bad).is_err());
+    }
+    plan.push(&g, json!({"text":"Conheço a letra."})).unwrap();
+    let closing = group::closing_prompt(&plan.context);
+    assert!(closing.contains("Conheço a letra.") && !closing.contains("SEGREDO_A"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn group_privacy_local_recall() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    query("create temporary table memories (id serial,c uuid,mock bool,serial bigint,audience int,turn int,author text,reason text,place text,body text,document tsvector generated always as (to_tsvector('portuguese'::regconfig,body)) stored)").execute(&pool).await.unwrap();
+    let game = scene::Game {
+        g: group_fixture(),
+        c: Id::new_v4(),
+        seq: 1,
+        mock: false,
+        config: Value::Null,
+        sheet: Value::Null,
+    };
+    for (id, place, body) in [
+        (0, "Farol", "LEMBRANCA_A"),
+        (1, "Farol", "LEMBRANCA_B"),
+        (0, "Praça", "DISTANTE"),
+        (-1, "Farol", "CADERNO"),
+    ] {
+        query("insert into memories(c,mock,serial,audience,turn,author,reason,place,body) values($1,false,1,$2,1,'Lia','Autoria',$3,$4)").bind(game.c).bind(id).bind(place).bind(body).execute(&pool).await.unwrap();
+    }
+    let mut next = game.g.clone();
+    let mut plan=group::accept_initial(&mut next,json!({"kind":"look","text":"Chove no cais.","group":{"speakers":[0,1],"publicScene":"Chove no cais."}}),&game.sheet,&pace::select(&game.g,&game.config,2048),4).unwrap().unwrap();
+    let (a, _) = plan.prompt(&pool, &game).await.unwrap();
+    assert!(
+        a.contains("LEMBRANCA_A")
+            && !a.contains("LEMBRANCA_B")
+            && !a.contains("DISTANTE")
+            && !a.contains("CADERNO")
+    );
+    plan.push(&game.g, json!({"text":"A ponte caiu."})).unwrap();
+    let (b, _) = plan.prompt(&pool, &game).await.unwrap();
+    assert!(
+        b.contains("LEMBRANCA_B")
+            && b.contains("A ponte caiu.")
+            && !b.contains("LEMBRANCA_A")
+            && !b.contains("SEGREDO_A")
+    );
+}
+
+#[test]
+fn group_privacy_copied_thought() {
+    let mut g = group_fixture();
+    g["action"] = json!("Penso em ESMERALDA.");
+    g["present"] = json!(0);
+    let accepted = json!({"at":0,"phase":"ready","turns":[{"kind":"look","text":"ESMERALDA brilha na sala."}]});
+    assert!(
+        group::plan(
+            &g,
+            &accepted,
+            &json!({"speakers":[0],"publicScene":"ESMERALDA brilha na sala."}),
+            4
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn group_privacy_short_names_and_direct_questions() {
+    let mut g = group_fixture();
+    g["present"] = json!(0);
+    let accepted = json!({"at":0,"phase":"ready","turns":[{"kind":"look","text":"Rui chegou."}]});
+    for (question, tail) in [
+        ("Quem veio?", " Penso em Rui."),
+        ("Vocês sabem quem veio?", ""),
+    ] {
+        g["action"] = json!(format!("Pergunto aos dois: {question}{tail}"));
+        let p = group::plan(
+            &g,
+            &accepted,
+            &json!({"speakers":[0],"publicAction":question,"publicScene":"Rui chegou."}),
+            4,
+        )
+        .unwrap();
+        assert_eq!(p.context.public_action.as_deref(), Some(question));
+        assert_eq!(p.context.public_scene.is_none(), !tail.is_empty());
+    }
+}
+
+#[test]
+fn group_privacy_rejects_private_copies() {
+    let mut g = group_fixture();
+    g["present"] = json!(0);
+    g["action"] = json!("Observo o cais.");
+    g["turns"] = json!([{"target":0,"action":"Bilhete azul.","text":"Código do portão."},{"speaker":"Lia","text":"Mensagem antiga."}]);
+    let make = |text: &str| {
+        let accepted = json!({"at":0,"phase":"ready","turns":[{},{},{"kind":"look","text":text}]});
+        group::plan(
+            &g,
+            &accepted,
+            &json!({"speakers":[0,1,"gm"],"publicScene":text}),
+            4,
+        )
+    };
+    let mut plan = make("Chove no cais.").unwrap();
+    for private in [
+        "SEGREDO_A",
+        "SEGREDO_B",
+        "PLANO_B",
+        "O bilhete azul sumiu.",
+        "Código do portão!",
+        "Mensagem antiga.",
+    ] {
+        assert!(plan.push(&g, json!({"text":private})).is_err(), "{private}");
+        assert!(make(private).is_none(), "{private}");
+    }
+    assert!(plan.context.messages.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn group_witnesses() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    query("create temporary table memories(c uuid,mock bool,serial bigint,audience int,turn int,slot text,author text,reason text,place text,body text,unique(c,mock,serial,audience,turn,slot))").execute(&pool).await.unwrap();
+    let mut game = scene::Game {
+        g: group_fixture(),
+        c: Id::new_v4(),
+        seq: 1,
+        mock: false,
+        config: Value::Null,
+        sheet: Value::Null,
+    };
+    let mut result = group::GroupResult {
+        audience: vec![0, 1, 2],
+        public_action: Some("Quem veio?".into()),
+        messages: vec![],
+        generation_count: 2,
+        stop_reason: Some("invalid".into()),
+    };
+    let mut failed = json!({"action":"Quem veio? Penso em Tom.","text":"Chove.","place":"Farol"});
+    group::attach(&mut failed, &result);
+    assert!(failed.get("audience").is_none() && failed.get("publicAction").is_none());
+    assert_eq!(failed["stopReason"], "invalid");
+    result.messages = vec![
+        json!({"role":"npc","speakerId":0,"name":"Lia","text":"Ana."}),
+        json!({"role":"npc","speakerId":1,"name":"Lia","text":"Tom."}),
+    ];
+    result.generation_count = 3;
+    result.stop_reason = None;
+    let mut turn = json!({"action":"Quem veio? Penso em Tom.","text":"Chove.","place":"Farol"});
+    group::attach(&mut turn, &result);
+    assert_eq!(turn["text"], "Chove.");
+    assert_eq!(turn["generationCount"], 3);
+    assert_eq!(turn["messages"], json!(result.messages));
+    game.g["turns"] = json!([failed, turn]);
+    let mut tx = pool.begin().await.unwrap();
+    game.index(&mut tx).await.unwrap();
+    game.index(&mut tx).await.unwrap();
+    let rows: Vec<(i32, i32, String, String)> =
+        query_as("select audience,turn,reason,body from memories order by audience,turn,slot")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 15);
+    assert!(rows.contains(&(
+        -1,
+        2,
+        "Registro da mesa".into(),
+        "Quem veio? Penso em Tom.".into()
+    )));
+    for id in 0..=2 {
+        let heard: Vec<_> = rows
+            .iter()
+            .filter(|r| r.0 == id)
+            .map(|r| (r.1, r.2.as_str(), r.3.as_str()))
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                (2, "Relato ouvido", "Quem veio?"),
+                (2, if id == 0 { "Autoria" } else { "Relato ouvido" }, "Ana."),
+                (2, if id == 1 { "Autoria" } else { "Relato ouvido" }, "Tom.")
+            ]
+        );
+    }
+    assert!(!rows.iter().any(|r| r.0 == 3));
+    tx.commit().await.unwrap();
+
+    // Replay the exact event payload format alongside a pre-group turn.
+    let who = Id::new_v4();
+    sqlx::raw_sql("create temporary table campaigns(id uuid,owner uuid,version bigint); create temporary table events(c uuid,seq bigint,kind text,payload jsonb,schema_version int default 1)").execute(&pool).await.unwrap();
+    query("insert into campaigns values($1,$2,3)")
+        .bind(game.c)
+        .bind(who)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let legacy = json!({"text":"Olá."});
+    query("insert into events(c,seq,kind,payload) values($1,1,'configured',$2),($1,2,'scene',$3),($1,3,'scene',$4)").bind(game.c).bind(json!({"item":null,"config":{"participants":[]}})).bind(json!({"scene":legacy})).bind(json!({"scene":turn})).execute(&pool).await.unwrap();
+    let mut h = HeaderMap::new();
+    h.insert("x-session", who.to_string().parse().unwrap());
+    let history = replay(State(pool), h, Path(game.c)).await.unwrap().0;
+    assert_eq!(history["history"][0]["scene"], legacy);
+    assert_eq!(history["history"][1]["scene"], turn);
+}
+
+#[test]
+fn group_history() {
+    let mut g = group_fixture();
+    g["action"] = json!("Abro a carta");
+    g["turns"]=json!((0..7).map(|i|json!({"place":"Farol","kind":"look","origin":"gm","action":i.to_string(),"text":if i==1{"A carta está aberta.".into()}else{"á".repeat(1500)},"messages":[{"role":"npc","speakerId":1,"name":"Lia","text":"é".repeat(1500)}]})).collect::<Vec<_>>());
+    let p = turn::prompt(
+        &g,
+        &Value::Null,
+        &Value::Null,
+        &json!([{"turn":1,"text":"é".repeat(1500)}]),
+    );
+    let data: Value = serde_json::from_str(p.rsplit_once("Dados: ").unwrap().1).unwrap();
+    let h = data["history"].as_array().unwrap();
+    assert_eq!(h.len(), 6);
+    assert_eq!(h[5]["messages"][0]["speakerId"], 1);
+    assert_eq!(h[5]["messages"][0]["name"], "Lia");
+    assert_eq!(p.matches("carta está aberta").count(), 1);
+    assert_eq!(data["memory"], json!([]));
+    let chars = data["earlierObservation"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .count()
+        + h.iter()
+            .flat_map(|t| std::iter::once(t).chain(t["messages"].as_array().into_iter().flatten()))
+            .map(|t| t["text"].as_str().unwrap().chars().count())
+            .sum::<usize>();
+    assert!(chars <= 9000);
+}
+
+async fn scene_db() -> (PgPool, PgPool, String) {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap();
+    let db = PgPool::connect(&url).await.unwrap();
+    let schema = format!("test_{}", Id::new_v4().simple());
+    query(&format!("create schema {schema}"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let opt = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", &schema)]);
+    let p = PgPool::connect_with(opt).await.unwrap();
+    sqlx::raw_sql(include_str!("../../schema.sql"))
+        .execute(&p)
+        .await
+        .unwrap();
+    (db, p, schema)
+}
+async fn scene_campaign(p: &PgPool, book: Value) -> (Id, Id) {
+    let who = Id::new_v4();
+    let c = Id::new_v4();
+    let actor = Id::new_v4();
+    query("insert into campaigns(id,owner,config) values($1,$2,$3)")
+        .bind(c)
+        .bind(who)
+        .bind(json!({"participants":[],"audience":"adulto"}))
+        .execute(p)
+        .await
+        .unwrap();
+    query("insert into actors(c,id) values($1,$2)")
+        .bind(c)
+        .bind(actor)
+        .execute(p)
+        .await
+        .unwrap();
+    query("insert into sheets values($1,$2,$3)")
+        .bind(c)
+        .bind(actor)
+        .bind(json!({"name":"Lua","skills":["Equilíbrio"],"role":"Guia","gold":99,"level":1,"hp":10,"max":10,"conditions":[],"system":"D20","stats":[10,10,10,10,10,10]}))
+        .execute(p)
+        .await
+        .unwrap();
+    query("insert into events(c,seq,kind,payload) select id,1,'configured',jsonb_build_object('config',config,'item',null) from campaigns where id=$1").bind(c).execute(p).await.unwrap();
+    query("insert into dossiers(c,mock,version,input,destination,revision,model,state,parts,batch,lease,expires) values($1,false,1,'{}','',gen_random_uuid(),'mestre','ready',$2,gen_random_uuid(),gen_random_uuid(),now())").bind(c).bind(book).execute(p).await.unwrap();
+    (who, c)
+}
+use tokio::sync::{mpsc, oneshot};
+type Call = (Value, oneshot::Sender<Value>);
+struct GroupApi {
+    url: String,
+    session: String,
+    c: Id,
+}
+impl GroupApi {
+    async fn new(p: &PgPool, cfg: Provider) -> Self {
+        Self::with_routes(p, scene::routes().layer(Extension(cfg))).await
+    }
+    async fn with_routes(p: &PgPool, routes: Router<PgPool>) -> Self {
+        let (who, c) = scene_campaign(p, group_fixture()["book"].clone()).await;
+        let api = serve(routes.with_state(p.clone())).await;
+        Self {
+            url: format!("{api}/api/campaigns/{c}/scene"),
+            session: who.to_string(),
+            c,
+        }
+    }
+    async fn state(&self, cmd: Option<&Value>) -> Value {
+        let client = reqwest::Client::new();
+        let req = match cmd {
+            Some(a) => client.post(&self.url).json(a),
+            None => client.get(&self.url),
+        };
+        req.header("x-session", &self.session)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+    async fn start(&self, limit: u8, talk: bool) -> Value {
+        let s = self.state(None).await;
+        let mut cmd = json!({"id":Id::new_v4(),"revision":s["revision"],"version":s["version"],"seq":s["seq"],"kind":"open","confirmed":true,"text":"","groupLimit":limit});
+        if talk {
+            cmd["kind"] = json!("talk");
+            cmd["target"] = json!(0);
+            cmd["text"] = json!("A senha é ESMERALDA");
+        } else if s["phase"] == "ready" {
+            cmd["kind"] = json!("act");
+            cmd["text"] = json!("Observar a ponte");
+        }
+        assert_eq!(self.state(Some(&cmd)).await["phase"], "running");
+        cmd
+    }
+    async fn done(&self) -> Value {
+        for _ in 0..200 {
+            let s = self.state(None).await;
+            if s["phase"] != "running" {
+                assert_eq!(s["phase"], "ready", "{s}");
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("still running")
+    }
+}
+async fn scene_server() -> (Config, mpsc::Receiver<Call>) {
+    let (tx, rx) = mpsc::channel(8);
+    let base = serve(Router::new().route(
+        "/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                let (reply, wait) = oneshot::channel();
+                tx.send((body, reply)).await.unwrap();
+                Json(wait.await.unwrap_or_default())
+            }
+        }),
+    ))
+    .await;
+    (provider::fixture(&base), rx)
+}
+async fn next_call(rx: &mut mpsc::Receiver<Call>, model: &str) -> Call {
+    let (body, reply) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("missing generation")
+        .unwrap();
+    assert_eq!(body["model"], model);
+    (body, reply)
+}
+fn narration(last: Value) -> Value {
+    json!({"kind":"look","text":"Uma luz ilumina a ponte. O vento sopra.","group":{"speakers":[0,1,last],"publicScene":"Uma luz ilumina a ponte."}})
+}
+fn answer(raw: Value) -> Value {
+    json!({"choices":[{"message":{"content":raw.to_string()}}],"usage":{"prompt_tokens":2,"completion_tokens":3}})
+}
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn group_sequence() {
+    let (db, p, schema) = scene_db().await;
+    let (cfg, mut rx) = scene_server().await;
+    let cfg = Arc::new(cfg);
+    for (mode, limit, count) in [
+        ("normal", 2, 2),
+        ("normal", 1, 1),
+        ("normal", 3, 3),
+        ("normal", 4, 4),
+        ("close", 4, 4),
+        ("invalid", 4, 2),
+        ("truncated", 4, 3),
+        ("timeout", 4, 3),
+        ("absent", 4, 1),
+        ("single", 4, 1),
+    ] {
+        let api = GroupApi::new(&p, cfg.clone()).await;
+        let cmd = api.start(limit, false).await;
+        let raw = match mode {
+            "single" => json!({"kind":"look","text":"Há luz na praia."}),
+            "absent" => narration(json!(3)),
+            "close" => narration(json!("gm")),
+            _ => narration(json!(0)),
+        };
+        next_call(&mut rx, "mestre")
+            .await
+            .1
+            .send(answer(raw))
+            .unwrap();
+        for i in 1..count {
+            let closing = mode == "close" && i == 3;
+            let (body, reply) = next_call(&mut rx, if closing { "mestre" } else { "ator" }).await;
+            assert_eq!(body["max_tokens"], 496);
+            let prompt = body.to_string();
+            assert!(!prompt.contains("vento sopra"));
+            assert_eq!(prompt.contains("SEGREDO_A"), !closing && i != 2);
+            assert_eq!(prompt.contains("SEGREDO_B"), i == 2);
+            assert_eq!(prompt.contains("Tenha cuidado"), i > 1);
+            let mut res = answer(
+                json!({"text":(["","Tenha cuidado com as pedras.","Conheço outro caminho.","Vamos então."][i])}),
+            );
+            if mode == "invalid" {
+                res = answer(json!({"text":"Recebe ouro.","gold":10}));
+            }
+            if i == 2 && mode == "truncated" {
+                res["choices"][0]["finish_reason"] = json!("length");
+            }
+            if i == 2 && mode == "timeout" {
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+            }
+            let _ = reply.send(res);
+        }
+        let s = api.done().await;
+        let turn = &s["turns"][0];
+        assert_eq!(turn["generationCount"], count);
+        let failed = matches!(mode, "invalid" | "truncated" | "timeout");
+        if failed {
+            assert_eq!(turn["stopReason"], mode);
+        }
+        if mode == "invalid" {
+            assert!(turn["audience"].is_null());
+        }
+        if mode == "close" {
+            assert_eq!(turn["messages"][2]["role"], "gm");
+        }
+        assert_eq!(
+            turn["messages"].as_array().map_or(0, Vec::len),
+            count - 1 - usize::from(failed)
+        );
+        assert_eq!(api.state(Some(&cmd)).await, s);
+        assert_eq!(s["usage"]["partial"], mode == "timeout");
+        assert_eq!(
+            s["usage"]["tokens"],
+            5 * (count - usize::from(mode == "timeout"))
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("x-session", api.session.parse().unwrap());
+        let history = replay(State(p.clone()), headers, Path(api.c))
+            .await
+            .unwrap()
+            .0;
+        let mut expected = turn.clone();
+        expected.as_object_mut().unwrap().remove("recoverable");
+        assert_eq!(history["history"][0]["scene"], expected);
+        if mode == "single" {
+            api.start(4, true).await;
+            next_call(&mut rx, "ator")
+                .await
+                .1
+                .send(answer(json!({"kind":"talk","text":"Olá, viajante."})))
+                .unwrap();
+            assert_eq!(api.done().await["turns"][1]["generationCount"], 1);
+            api.start(4, false).await;
+            next_call(&mut rx, "mestre")
+                .await
+                .1
+                .send(answer(narration(json!(0))))
+                .unwrap();
+            next_call(&mut rx, "ator")
+                .await
+                .1
+                .send(answer(json!({"text":"Use ESMERALDA no portão."})))
+                .unwrap();
+            let state = api.done().await;
+            let rejected = &state["turns"][2];
+            assert_eq!(rejected["generationCount"], 2);
+            assert_eq!(rejected["stopReason"], "invalid");
+            assert!(rejected["messages"].is_null() && rejected["audience"].is_null());
+            let leaked:i64=query_scalar("select count(*) from memories where c=$1 and audience in (1,2) and body ilike '%esmeralda%'").bind(api.c).fetch_one(&p).await.unwrap();
+            assert_eq!(leaked, 0);
+        }
+        assert!(rx.is_empty());
+    }
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn group_recovery() {
+    let (db, p, schema) = scene_db().await;
+    for mode in ["expired", "revision", "reset", "delete"] {
+        let (cfg, mut rx) = scene_server().await;
+        let cfg = Arc::new(cfg);
+        // The router only borrows the provider. Once the test releases it,
+        // the late worker is its last owner until resolve has returned.
+        let worker = Arc::downgrade(&cfg);
+        let provider = worker.clone();
+        let routes = scene::routes().layer(axum::middleware::from_fn(
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                req.extensions_mut().insert(provider.upgrade().unwrap());
+                next.run(req)
+            },
+        ));
+        let api = GroupApi::with_routes(&p, routes).await;
+        let assets = || {
+            query_scalar::<_,Value>("select jsonb_build_array(body,(select count(*) from items where c=$1)) from sheets where c=$1").bind(api.c).fetch_one(&p)
+        };
+        let before = assets().await.unwrap();
+        api.start(4, false).await;
+        next_call(&mut rx, "mestre")
+            .await
+            .1
+            .send(answer(narration(json!(0))))
+            .unwrap();
+        next_call(&mut rx, "ator")
+            .await
+            .1
+            .send(answer(json!({"text":"Tenha cuidado."})))
+            .unwrap();
+        let late = next_call(&mut rx, "ator").await.1;
+        let pending = api.state(None).await;
+        assert!(!pending.to_string().contains("Tenha cuidado"));
+        assert_eq!(pending["turns"], json!([]));
+        assert_eq!(
+            query_scalar::<_, i64>("select count(*) from memories where c=$1")
+                .bind(api.c)
+                .fetch_one(&p)
+                .await
+                .unwrap(),
+            0
+        );
+        let sql = match mode {
+            "expired" => "update scenes set expires=now() where c=$1",
+            "revision" => "update scenes set revision=gen_random_uuid() where c=$1",
+            "reset" => "delete from scenes where c=$1",
+            _ => "delete from campaigns where id=$1",
+        };
+        query(sql).bind(api.c).execute(&p).await.unwrap();
+        if mode == "expired" {
+            let (a, b) = tokio::join!(api.state(None), api.state(None));
+            assert_eq!(a, b);
+            assert_eq!(a["turns"][0]["messages"][0]["text"], "Tenha cuidado.");
+            assert_eq!(a["turns"][0]["stopReason"], "interrupted");
+            assert_eq!(a["turns"][0]["generationCount"], 3);
+            assert_eq!(a["journal"]["gold"], 99);
+            assert_eq!(assets().await.unwrap(), before);
+            // Opening initializes the hidden clock at segment one.
+            let clock: Value = query_scalar("select game->'clock' from scenes where c=$1")
+                .bind(api.c)
+                .fetch_one(&p)
+                .await
+                .unwrap();
+            assert_eq!(clock, 1);
+        } else if mode == "revision" {
+            assert_eq!(api.state(None).await["phase"], "paused");
+        }
+        drop(cfg);
+        assert!(worker.strong_count() > 0);
+        late.send(answer(json!({"text":"Cheguei tarde."}))).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while worker.strong_count() > 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("late worker still active");
+        if mode != "delete" {
+            let charged: i64 = query_scalar(
+                "select count(*) from scene_usage where c=$1 and input=2 and output=3",
+            )
+            .bind(api.c)
+            .fetch_one(&p)
+            .await
+            .unwrap();
+            assert_eq!(charged, 3);
+        }
+        assert!(rx.is_empty());
+        let published_events: i64 =
+            query_scalar("select count(*) from events where kind='scene' and c=$1")
+                .bind(api.c)
+                .fetch_one(&p)
+                .await
+                .unwrap();
+        if mode == "expired" {
+            assert_eq!(published_events, 1);
+        } else {
+            assert_eq!(published_events, 0);
+        }
+    }
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn group_quota() {
+    let (db, p, schema) = scene_db().await;
+    let (mut cfg, mut rx) = scene_server().await;
+    cfg.scene_budget = 3;
+    let cfg = Arc::new(cfg);
+    let a = GroupApi::new(&p, cfg.clone()).await;
+    let b = GroupApi::new(&p, cfg).await;
+    tokio::join!(a.start(4, false), b.start(4, false));
+    // Both initial calls have consumed their slots before either agent can run.
+    let first = next_call(&mut rx, "mestre").await.1;
+    let second = next_call(&mut rx, "mestre").await.1;
+    for reply in [first, second] {
+        reply.send(answer(narration(json!(0)))).unwrap();
+    }
+    next_call(&mut rx, "ator")
+        .await
+        .1
+        .send(answer(json!({"text":"Tenha cuidado."})))
+        .unwrap();
+    let (a, b) = tokio::join!(a.done(), b.done());
+    assert_eq!(a["remaining"], 0);
+    let turns = [&a["turns"][0], &b["turns"][0]];
+    assert_eq!(
+        turns
+            .iter()
+            .map(|t| t["generationCount"].as_u64().unwrap())
+            .sum::<u64>(),
+        3
+    );
+    assert!(turns.iter().any(|t| t["stopReason"] == "quota"));
+    assert!(rx.is_empty());
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn group_quota_clip() {
+    let (db, p, schema) = scene_db().await;
+    let (mut cfg, mut rx) = scene_server().await;
+    cfg.scene_budget = 4;
+    let cfg = Arc::new(cfg);
+    // The first player authorizes two. The second authorizes four with only two remaining.
+    for (limit, reason) in [(2, Value::Null), (4, json!("quota"))] {
+        let api = GroupApi::new(&p, cfg.clone()).await;
+        api.start(limit, false).await;
+        next_call(&mut rx, "mestre")
+            .await
+            .1
+            .send(answer(narration(json!(0))))
+            .unwrap();
+        next_call(&mut rx, "ator")
+            .await
+            .1
+            .send(answer(json!({"text":"Tenha cuidado."})))
+            .unwrap();
+        let s = api.done().await;
+        assert_eq!(s["turns"][0]["generationCount"], 2);
+        assert_eq!(s["turns"][0]["stopReason"], reason);
+        assert!(rx.is_empty());
+    }
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
 }

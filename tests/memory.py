@@ -27,6 +27,8 @@ assert secret not in str(panel(1))
 tell(1,secret)
 assert str(panel(1)).count(secret)==1
 assert panel(0)==panel(0)
+assert all("messages" not in turn for turn in s.state()["turns"])
+assert t.call(s.m.p+"/replay")==s.original
 t.call(s.p+"/memory",dict(confirmed=False,target=1,batch=s.d.b["batch"]),403)
 t.owner=str(uuid4())
 t.call(s.p+"/memory",dict(confirmed=True,target=1,batch=s.d.b["batch"]),404)

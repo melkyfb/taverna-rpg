@@ -25,6 +25,16 @@ struct Cmd {
     target: Option<usize>,
     #[serde(default)]
     embed: bool,
+    #[serde(
+        default,
+        rename = "groupLimit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    group_limit: Option<u8>,
+}
+
+fn effective(cap: u8, approved: Option<u8>) -> u8 {
+    cap.min(approved.unwrap_or(1))
 }
 pub(super) struct Game {
     pub(super) c: Id,
@@ -38,9 +48,15 @@ impl Game {
     pub(super) async fn load(t: &mut Tx<'_>, c: Id, cfg: &Config) -> Result<Self, S> {
         let mock = cfg.mode == "mock";
         let (book,serial,sheet,mut config):(Value,i64,Value,Value)=query_as("select d.parts,d.serial,s.body,m.config from campaigns m join sheets s on s.c=m.id join dossiers d on d.c=m.id where m.id=$1 and d.mock=$2 and d.state=$3 and not ($2 and exists(select 1 from dossiers where c=$1 and state='ready'))").bind(c).bind(mock).bind(if mock{"preview"}else{"ready"}).fetch_optional(&mut **t).await.map_err(private)?.ok_or(BAD)?;
-        let row:Option<(i64,Value,bool)>=query_as("select seq,game,coalesce(expires<=clock_timestamp() or revision<>$3,false) from scenes where c=$1 and mock=$2 for update").bind(c).bind(mock).bind(cfg.revision).fetch_optional(&mut **t).await.map_err(private)?;
-        let (seq,mut g,expired)=row.unwrap_or_else(||(0,json!({"book":book,"serial":serial,"phase":"idle","child":config["audience"]=="infantil","at":0,"found":[],"turns":[]}),false));
-        if expired && g["phase"] == "running" {
+        let row:Option<(i64,Value,bool,bool)>=query_as("select seq,game,coalesce(expires<=clock_timestamp(),false),revision is distinct from $3 from scenes where c=$1 and mock=$2 for update").bind(c).bind(mock).bind(cfg.revision).fetch_optional(&mut **t).await.map_err(private)?;
+        let (seq,mut g,expired,replaced)=row.unwrap_or_else(||(0,json!({"book":book,"serial":serial,"phase":"idle","child":config["audience"]=="infantil","at":0,"found":[],"turns":[]}),false,false));
+        // Keep the checkpoint out of all projections, including retrieval and indexing.
+        let pending = g.as_object_mut().unwrap().remove("pendingScene");
+        let recover = expired && !replaced && g["phase"] == "running" && pending.is_some();
+        if recover {
+            g = pending.unwrap();
+            latest(&mut g)["stopReason"] = json!("interrupted");
+        } else if (expired || replaced) && g["phase"] == "running" {
             g["phase"] = json!("paused");
             g["failure"] = json!("interrupted");
             query("update scenes set game=$3,token=null where c=$1 and mock=$2")
@@ -60,7 +76,7 @@ impl Game {
         if !mock && !g["journal"].is_null() {
             g["journal"]["gold"] = sheet["gold"].clone()
         }
-        let game = Self {
+        let mut game = Self {
             c,
             mock,
             seq,
@@ -68,7 +84,11 @@ impl Game {
             sheet,
             config,
         };
-        game.index(t).await?;
+        if recover {
+            game.save(t, cfg, None, true).await?;
+        } else {
+            game.index(t).await?;
+        }
         Ok(game)
     }
     async fn save(
@@ -116,8 +136,27 @@ impl Game {
         }
         Ok(())
     }
-    async fn public(&self, t: &mut Tx<'_>, cfg: &Config, v: i64) -> Reply {
+    fn group_available(&self, cfg: &Config) -> bool {
+        !self.mock
+            && cfg.error.is_none()
+            && cfg.group_cap > 1
+            && self.config["audience"] == "adulto"
+            && self.g["child"] == false
+            && if self.g["phase"] == "idle" {
+                memory::candidate(&self.g).is_some()
+            } else {
+                memory::present(&self.g).is_some()
+            }
+    }
+
+    async fn public(&self, t: &mut Tx<'_>, cfg: &Config) -> Reply {
         let g = &self.g;
+        // A read can finish an expired scene and advance the campaign version.
+        let v: i64 = query_scalar("select version from campaigns where id=$1")
+            .bind(self.c)
+            .fetch_one(&mut **t)
+            .await
+            .map_err(private)?;
         let used: i64 = query_scalar(USED)
             .fetch_one(&mut **t)
             .await
@@ -131,7 +170,7 @@ impl Game {
         }
         let vectors = retrieval::status(t, cfg, g).await?;
         Ok(Json(
-            json!({"canDescribe":self.can_describe(),"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"world":started.then(||world::public(g)),"people":memory::present_all(g),"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":turns,"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
+            json!({"groupCap":cfg.group_cap,"groupAvailable":self.group_available(cfg) && cfg.scene_budget-used >= 2,"canDescribe":self.can_describe(),"journal":g["journal"],"vectors":vectors,"npcModel":cfg.models[1],"world":started.then(||world::public(g)),"people":memory::present_all(g),"present":memory::present(g),"legacy":memory::legacy(g),"candidate":memory::legacy(g).then(||memory::known(g)),"version":v,"seq":self.seq,"revision":cfg.revision,"model":cfg.models[0],"mode":cfg.mode,"cap":cfg.scene_cap,"remaining":(cfg.scene_budget-used).max(0),"usage":usage,"phase":g["phase"],"failure":g["failure"],"turns":turns,"place":started.then(||turn::place(g)),"plan":g["plan"],"reason":g["reason"],"action":g["action"],"clue":revealed.then(||&g["clue"]),"note":revealed.then(||&g["effect"]["note"]),"roll":revealed.then(||&g["roll"]),"investigate":g["proposal"]["kind"]=="search","serial":g["serial"]}),
         ))
     }
     fn can_describe(&self) -> bool {
@@ -228,9 +267,9 @@ async fn read(
     h: HeaderMap,
     Extension(cfg): Extension<Provider>,
 ) -> Reply {
-    let (mut t, v) = commands::locked(&p, c, owner(&h)?).await?;
+    let (mut t, _) = commands::locked(&p, c, owner(&h)?).await?;
     let game = Game::load(&mut t, c, &cfg).await?;
-    let out = game.public(&mut t, &cfg, v).await?;
+    let out = game.public(&mut t, &cfg).await?;
     t.commit().await.map_err(private)?;
     Ok(out)
 }
@@ -254,11 +293,12 @@ async fn send(
         if body != json!(a) {
             return Err(BAD);
         }
-        let out = game.public(&mut t, &cfg, v).await?;
+        let out = game.public(&mut t, &cfg).await?;
         t.commit().await.map_err(private)?;
         return Ok(out);
     }
-    if !a.confirmed
+    if a.group_limit.is_some_and(|n| !(1..=4).contains(&n))
+        || !a.confirmed
         || a.version != v
         || a.seq != game.seq
         || a.revision != cfg.revision
@@ -272,29 +312,28 @@ async fn send(
     }
     if query_scalar::<_,bool>("select exists(select 1 from rolls where c=$1 and revealed_at is null) or exists(select 1 from dossiers where c=$1 and state='running' and expires>clock_timestamp())").bind(c).fetch_one(&mut *t).await.map_err(private)?{return Err(BAD)}
     let before = game.g["turns"].as_array().unwrap().len();
+    let authorized = if matches!(a.kind.as_str(), "open" | "act")
+        && a.target.is_none()
+        && game.group_available(&cfg)
+    {
+        effective(cfg.group_cap, a.group_limit)
+    } else {
+        1
+    };
+    let mut limit = authorized;
     let mut run = game.transition(&a)?;
     let token = Id::new_v4();
     if run && !game.mock {
-        query("select pg_advisory_xact_lock(67851292)")
-            .execute(&mut *t)
-            .await
-            .map_err(private)?;
-        if query_scalar::<_, i64>(USED)
+        let used = query_scalar::<_, i64>(USED)
             .fetch_one(&mut *t)
             .await
-            .map_err(private)?
-            >= cfg.scene_budget
-        {
+            .map_err(private)?;
+        if used >= cfg.scene_budget {
             game.g["phase"] = json!("paused");
             game.g["failure"] = json!("quota");
             run = false;
         } else {
-            query("insert into scene_usage(token,c) values($1,$2)")
-                .bind(token)
-                .bind(c)
-                .execute(&mut *t)
-                .await
-                .map_err(private)?;
+            limit = (cfg.scene_budget - used).min(i64::from(limit)) as u8;
         }
     }
     query("insert into scene_requests values($1,$2,$3)")
@@ -307,13 +346,15 @@ async fn send(
     let publish = game.g["turns"].as_array().unwrap().len() > before;
     game.save(&mut t, &cfg, run.then_some(token), publish)
         .await?;
-    let out = game
-        .public(&mut t, &cfg, v + i64::from(publish && !game.mock))
-        .await?;
+    let out = game.public(&mut t, &cfg).await?;
     t.commit().await.map_err(private)?;
     if run {
         tokio::spawn(async move {
-            let _ = resolve(p, who, game, token, cfg, a.embed).await;
+            let budget = Budget {
+                limit,
+                quota_limited: limit < authorized,
+            };
+            let _ = resolve(p, who, game, token, cfg, a.embed, budget).await;
         });
     }
     Ok(out)
@@ -349,6 +390,11 @@ pub(super) async fn generate(
     a.text.and_then(|x| parse_scene(&x)).ok_or("malformed")
 }
 
+struct Budget {
+    limit: u8,
+    quota_limited: bool,
+}
+
 async fn resolve(
     p: PgPool,
     who: Id,
@@ -356,8 +402,15 @@ async fn resolve(
     token: Id,
     cfg: Provider,
     embed: bool,
+    budget: Budget,
 ) -> Result<(), S> {
-    let mut usage = (None, None);
+    let limit = budget.limit;
+    let worker = Worker {
+        p: &p,
+        who,
+        token,
+        cfg: &cfg,
+    };
     let pace = pace::select(&game.g, &game.config, cfg.scene_cap);
     let response = if game.mock {
         Ok(turn::mock(&game.g))
@@ -372,35 +425,153 @@ async fn resolve(
                 memory::dialogue(&game.g, &recall)
             )
         } else {
-            turn::prompt_with(&game.g, &game.config, &game.sheet, &recall, &pace)
+            let mut prompt = turn::prompt_with(&game.g, &game.config, &game.sheet, &recall, &pace);
+            group::instruct(&mut prompt, &game.g, limit);
+            prompt
         };
-        generate(&cfg, &prompt, talk, pace.tokens, &mut usage).await
+        let Some(id) = worker.reserve(&game, 1).await? else {
+            game.g["phase"] = json!("paused");
+            game.g["failure"] = json!("quota");
+            return worker.finish(&mut game).await;
+        };
+        let mut usage = (None, None);
+        let raw = generate(&cfg, &prompt, talk, pace.tokens, &mut usage).await;
+        worker.account(id, usage).await?;
+        raw
     };
-    if let Err(reason) =
-        response.and_then(|r| turn::accept_with(&mut game.g, r, &game.sheet, &pace))
+    // The persisted game stays running. Only the worker validates into this private copy.
+    let mut accepted = game.g.clone();
+    let plan = match response
+        .and_then(|r| group::accept_initial(&mut accepted, r, &game.sheet, &pace, limit))
     {
-        game.g["phase"] = json!("paused");
-        if reason == "repeated" {
-            game.g["repeated"] = json!(true);
+        Ok(plan) => {
+            game.g = accepted;
+            plan
         }
-        game.g["failure"] = json!(reason);
+        Err(reason) => {
+            game.g["phase"] = json!("paused");
+            if reason == "repeated" {
+                game.g["repeated"] = json!(true);
+            }
+            game.g["failure"] = json!(reason);
+            return worker.finish(&mut game).await;
+        }
+    };
+    if !game.mock && game.g["phase"] == "ready" {
+        let mut result = group::GroupResult {
+            audience: vec![],
+            public_action: None,
+            messages: vec![],
+            generation_count: 1,
+            stop_reason: None,
+        };
+        if let Some(mut plan) = plan {
+            result.audience = plan.audience.clone();
+            result.public_action = plan.context.public_action.clone();
+            while plan.context.messages.len() < plan.speakers.len() {
+                group::attach(latest(&mut game.g), &result);
+                worker.checkpoint(&game).await?;
+                let Some((prompt, talk)) = plan.prompt(&p, &game).await else {
+                    result.stop_reason = Some("invalid".into());
+                    break;
+                };
+                let Some(id) = worker.reserve(&game, result.generation_count + 1).await? else {
+                    result.stop_reason = Some("quota".into());
+                    break;
+                };
+                result.generation_count += 1;
+                let mut usage = (None, None);
+                // PR 20's 10–60 word budget for a short reply.
+                let raw = generate(&cfg, &prompt, talk, 256 + 4 * 60, &mut usage).await;
+                worker.account(id, usage).await?;
+                if let Err(reason) = raw.and_then(|r| plan.push(&game.g, r)) {
+                    result.stop_reason = Some(reason.into());
+                    break;
+                }
+                result.messages = plan.context.messages.clone();
+            }
+            if budget.quota_limited && plan.clipped && result.stop_reason.is_none() {
+                result.stop_reason = Some("quota".into());
+            }
+        }
+        group::attach(latest(&mut game.g), &result);
     }
-    let (mut t, _) = commands::locked(&p, game.c, who).await?;
-    if !game.mock {
-        query("update scene_usage set input=$2,output=$3 where token=$1")
-            .bind(token)
-            .bind(usage.0)
-            .bind(usage.1)
+    worker.finish(&mut game).await
+}
+
+fn latest(g: &mut Value) -> &mut Value {
+    g["turns"].as_array_mut().unwrap().last_mut().unwrap()
+}
+struct Worker<'a> {
+    p: &'a PgPool,
+    who: Id,
+    token: Id,
+    cfg: &'a Config,
+}
+impl Worker<'_> {
+    async fn active(&self, game: &Game, daily: bool) -> Result<Tx<'_>, S> {
+        let (mut t, _) = commands::locked(self.p, game.c, self.who).await?;
+        if daily {
+            query("select pg_advisory_xact_lock(67851292)")
+                .execute(&mut *t)
+                .await
+                .map_err(private)?;
+        }
+        query("select 1 from scenes where c=$1 and mock=$2 and token=$3 and seq=$4 and revision=$5 and expires>clock_timestamp() and game->>'phase'='running' for update")
+            .bind(game.c).bind(game.mock).bind(self.token).bind(game.seq).bind(self.cfg.revision)
+            .fetch_optional(&mut *t).await.map_err(private)?.ok_or(BAD)?;
+        Ok(t)
+    }
+    async fn reserve(&self, game: &Game, count: u8) -> Result<Option<Id>, S> {
+        let mut t = self.active(game, true).await?;
+        if query_scalar::<_, i64>(USED)
+            .fetch_one(&mut *t)
+            .await
+            .map_err(private)?
+            >= self.cfg.scene_budget
+        {
+            return Ok(None);
+        }
+        let id = Id::new_v4();
+        query("insert into scene_usage(token,c) values($1,$2)")
+            .bind(id)
+            .bind(game.c)
             .execute(&mut *t)
             .await
             .map_err(private)?;
+        query("update scenes set expires=clock_timestamp()+make_interval(secs=>$2),game=case when $3::int>1 then jsonb_set(game,'{pendingScene,turns,-1,generationCount}',to_jsonb($3::int)) else game end where token=$1 and c=$4")
+            .bind(self.token).bind(self.cfg.timeout as f64+10.).bind(i32::from(count))
+            .bind(game.c).execute(&mut *t).await.map_err(private)?;
+        t.commit().await.map_err(private)?;
+        Ok(Some(id))
     }
-    let active:bool=query_scalar("select exists(select 1 from scenes where c=$1 and token=$2 and seq=$3 and expires>clock_timestamp() and revision=$4)").bind(game.c).bind(token).bind(game.seq).bind(cfg.revision).fetch_one(&mut *t).await.map_err(private)?;
-    if active {
+    async fn account(&self, id: Id, usage: (Option<i64>, Option<i64>)) -> Result<(), S> {
+        query("update scene_usage set input=$2,output=$3 where token=$1")
+            .bind(id)
+            .bind(usage.0)
+            .bind(usage.1)
+            .execute(self.p)
+            .await
+            .map_err(private)?;
+        Ok(())
+    }
+    async fn checkpoint(&self, game: &Game) -> Result<(), S> {
+        let mut t = self.active(game, false).await?;
+        query("update scenes set game=jsonb_set(game,'{pendingScene}',$2) where c=$1 and token=$3")
+            .bind(game.c)
+            .bind(&game.g)
+            .bind(self.token)
+            .execute(&mut *t)
+            .await
+            .map_err(private)?;
+        t.commit().await.map_err(private)
+    }
+    async fn finish(&self, game: &mut Game) -> Result<(), S> {
+        let mut t = self.active(game, false).await?;
         let publish = game.g["phase"] == "ready";
-        game.save(&mut t, &cfg, None, publish).await?
+        game.save(&mut t, self.cfg, None, publish).await?;
+        t.commit().await.map_err(private)
     }
-    t.commit().await.map_err(private)
 }
 
 #[test]
@@ -434,6 +605,7 @@ fn describe_arrival() {
         confirmed: true,
         target,
         embed: false,
+        group_limit: None,
     };
     let describe = cmd("describe", None);
     assert_eq!(game.transition(&describe), Err(BAD));
@@ -502,4 +674,16 @@ fn describe_arrival() {
     assert!(arrival.get("localTravel").is_none());
     assert!(!game.can_describe());
     assert_eq!(game.transition(&describe), Err(BAD));
+}
+
+#[test]
+fn group_consent() {
+    assert_eq!(effective(4, None), 1);
+    assert_eq!(effective(4, Some(2)), 2);
+    assert_eq!(effective(1, Some(4)), 1);
+    let old = json!({"id":Id::new_v4(),"revision":Id::new_v4(),"version":0,"seq":0,"kind":"open","text":"","confirmed":true,"target":null,"embed":false});
+    assert_eq!(
+        json!(serde_json::from_value::<Cmd>(old.clone()).unwrap()),
+        old
+    );
 }

@@ -414,6 +414,17 @@ mod tests {
         }
     }
     #[test]
+    fn group_recovery_uses_initial_narration_only() {
+        let mut g = game();
+        g["phase"] = json!("ready");
+        g["present"] = json!(0);
+        g["turns"] = json!([{"place":"Farol","origin":"gm","kind":"look","text":"Surge Íris.",
+            "messages":[{"role":"npc","text":"Conheço Ana."},{"role":"gm","text":"Surge Eva."}]}]);
+        assert!(recover(&mut g, 0, "Ana").is_err());
+        assert!(recover(&mut g, 0, "Eva").is_err());
+        recover(&mut g, 0, "Íris").unwrap();
+    }
+    #[test]
     fn legacy_narration_requires_local_public_text() {
         let mut g = game();
         g["phase"] = json!("ready");

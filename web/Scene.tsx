@@ -13,6 +13,14 @@ import { api, saveNarrativeStyle } from "./api";
 import "./scene.css";
 export type Turn = {
   origin?: string;
+  messages?: {
+    role: "gm" | "npc";
+    speakerId: number | null;
+    name: string;
+    text: string;
+  }[];
+  generationCount?: number;
+  stopReason?: string;
   recoverable?: boolean;
   place: string;
   action: string;
@@ -25,6 +33,8 @@ export type Turn = {
 };
 type Named = { id: number; name: string };
 type State = {
+  groupCap: number;
+  groupAvailable: boolean;
   canDescribe: boolean;
   journal?: Book;
   present?: Named;
@@ -66,6 +76,28 @@ type State = {
 };
 const embeddingConsent = new Map<string, string>();
 const consent = new Map<string, string>();
+type GroupConsent = { revision: string; limit: number };
+const groupConsent = new Map<string, GroupConsent>();
+
+function stopMessage(reason: string) {
+  switch (reason) {
+    case "quota":
+      return "cota diária esgotada";
+    case "timeout":
+    case "upstream_timeout":
+      return "tempo esgotado";
+    case "interrupted":
+      return "geração interrompida";
+    case "truncated":
+      return "resposta incompleta";
+    case "invalid":
+    case "malformed":
+      return "resposta incompatível com a cena";
+    default:
+      return "falha na geração";
+  }
+}
+
 function Message({
   name,
   player = false,
@@ -117,6 +149,20 @@ export function SceneTurn({
         )}
         {t.clue && <p className="clue">Pista encontrada · {t.clue}</p>}
       </Message>
+      {t.messages?.map((message, index) => (
+        <Message
+          key={index}
+          name={message.role === "gm" ? "Mestre" : message.name}
+        >
+          <p>{message.text}</p>
+        </Message>
+      ))}
+      {t.generationCount != null && (
+        <div className="turnUsage">
+          {t.generationCount} {t.generationCount === 1 ? "geração" : "gerações"}
+          {t.stopReason && " · Cena parcial por " + stopMessage(t.stopReason)}
+        </div>
+      )}
     </article>
   );
 }
@@ -144,6 +190,7 @@ export function Scene({
     campaign: string;
   }>();
   const [check, question] = useState(false);
+  const [group, setGroup] = useState(groupConsent.get(id));
   const [embed, opt] = useState(embeddingConsent.get(id));
   const [text, write] = useState("");
   const [choice, pick] = useState("");
@@ -201,6 +248,14 @@ export function Scene({
     }
   }, [s?.seq]);
   const approved = !!s && consent.get(id) === s.revision;
+  const allowed =
+    group && group === groupConsent.get(id) && group.revision === s?.revision
+      ? group.limit
+      : undefined;
+  const maxCalls =
+    s && s.mode !== "mock"
+      ? Math.min(s.groupAvailable ? s.groupCap : 1, s.remaining, allowed ?? s.groupCap)
+      : 0;
   function latest() {
     const node = log.current;
     if (node) node.scrollTop = node.scrollHeight;
@@ -211,11 +266,12 @@ export function Scene({
     latest();
     const thread = log.current;
     const reply = thread?.querySelector(
-      ":scope > div:last-child .sceneTurn > .message:last-child",
+      ":scope > div:last-child .sceneTurn > .message:not(.own)",
     );
-    if (thread && reply && reply.clientHeight > thread.clientHeight) {
-      thread.scrollTop +=
+    if (thread && reply) {
+      const offset =
         reply.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+      if (offset < 0) thread.scrollTop += offset;
     }
   }, [s?.turns.length, s?.phase, approved, panel]);
   useEffect(() => {
@@ -242,7 +298,7 @@ export function Scene({
     }
   }
   async function send(kind: string, target?: number, solution?: string) {
-    if (!s || busy) return;
+    if (!s || busy || s.phase === "running") return;
     setStyleStatus(undefined);
     if (suggestions.current) suggestions.current.open = false;
     lock(true);
@@ -251,6 +307,13 @@ export function Scene({
       const next: State = await api(path, {
         kind,
         target,
+        groupLimit:
+          allowed &&
+          maxCalls > 1 &&
+          (kind === "open" || kind === "act") &&
+          target == null
+            ? allowed
+            : undefined,
         embed: s.vectors.available && embed === s.revision,
         id: crypto.randomUUID(),
         version: s.version,
@@ -364,6 +427,40 @@ export function Scene({
   const first = phase === "idle",
     mock = s.mode === "mock";
   const live = !first;
+  const groupOption = !mock && !s.journal?.ending && (
+    <div className="groupOption">
+      {(maxCalls > 1 || allowed) && (
+        <label className="optin">
+          <input
+            type="checkbox"
+            checked={!!allowed}
+            disabled={phase === "running"}
+            onChange={(e) => {
+              if (e.target.checked) {
+                const permission = { revision: s.revision, limit: maxCalls };
+                groupConsent.set(id, permission);
+                setGroup(permission);
+              } else {
+                groupConsent.delete(id);
+                setGroup(undefined);
+              }
+            }}
+          />
+          Permitir falas em grupo
+        </label>
+      )}
+      <p>
+        {allowed && allowed > maxCalls &&
+          `Você autorizou até ${allowed} gerações por envio ao Mestre. `}
+        {maxCalls > 1
+          ? `Em grupo, agora são possíveis até ${maxCalls} gerações por envio ao Mestre. Os presentes podem ouvir trechos públicos da ação e da cena. Sem grupo ou em mensagem individual, até 1 geração.`
+          : maxCalls === 1
+            ? "Agora, até 1 geração por envio."
+            : "Cota diária esgotada."}{" "}
+        Cada tentativa conta na cota e pode gerar cobrança.
+      </p>
+    </div>
+  );
   function choose(value: string) {
     address(
       value === ""
@@ -432,6 +529,9 @@ export function Scene({
                 Ver diário
               </button>
             )}
+          {phase === "running" && !approved && (
+            <p role="status">Aguardando resposta…</p>
+          )}
           {s.journal?.ending ? null : !approved || first ? (
             first && !review ? (
               <button onClick={() => ask(true)}>Iniciar aventura</button>
@@ -443,10 +543,11 @@ export function Scene({
                 <p>
                   {mock
                     ? "Simulação isolada, sem chamadas de rede."
-                    : "O Mestre recebe dados da campanha, ficha relevante, cena, ação, até seis turnos e lembranças públicas. Cada personagem ou companheiro recebe seu perfil, local, a mensagem dirigida a ele e suas lembranças autorizadas. Pode haver processamento por terceiros e cobrança por abertura, ação, resultado e retomada. Cada envio autoriza uma geração de até " +
+                    : "O Mestre recebe dados da campanha, ficha relevante, cena, ação, até seis turnos e lembranças públicas. Cada personagem ou companheiro recebe seu perfil, local, a mensagem dirigida a ele e suas lembranças autorizadas. Pode haver processamento por terceiros e cobrança por abertura, ação, resultado e retomada. Cada geração usa até " +
                       s.cap +
-                      " tokens de saída. A autorização termina ao recarregar."}
+                      " tokens de saída. A autorização vale para esta campanha até recarregar a página."}
                 </p>
+                {groupOption}
                 <p>
                   A partida usa a revisão {s.serial} do dossiê. Edições
                   posteriores ficam fora desta partida.
@@ -772,6 +873,7 @@ export function Scene({
         )}
         <details className="tableSettings">
           <summary>Configurações da mesa</summary>
+          {approved && live && groupOption}
           <p>Tom · {config.tone}</p>
           <NarrativeStyle
             value={config.narrativeStyle}
