@@ -581,3 +581,13 @@ main:has(.chatLive) > p[role="alert"] {
   font: 14px/1.5 system-ui;
   margin: 8px 0 14px;
 }
+.turnUsage {
+  margin: 6px 0 16px;
+  color: #b7cabc;
+  font-size: 0.85rem;
+}
+.groupOption {
+  margin-block: 12px;
+  border-left: 2px solid #789981;
+  padding-left: 12px;
+}
