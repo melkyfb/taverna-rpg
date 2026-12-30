@@ -388,7 +388,7 @@ async fn resolve(
     token: Id,
     cfg: Provider,
     embed: bool,
-    _limit: u8,
+    limit: u8,
 ) -> Result<(), S> {
     let mut usage = (None, None);
     let pace = pace::select(&game.g, &game.config, cfg.scene_cap);
@@ -405,12 +405,14 @@ async fn resolve(
                 memory::dialogue(&game.g, &recall)
             )
         } else {
-            turn::prompt_with(&game.g, &game.config, &game.sheet, &recall, &pace)
+            let mut prompt = turn::prompt_with(&game.g, &game.config, &game.sheet, &recall, &pace);
+            group::instruct(&mut prompt, &game.g, limit);
+            prompt
         };
         generate(&cfg, &prompt, talk, pace.tokens, &mut usage).await
     };
     if let Err(reason) =
-        response.and_then(|r| turn::accept_with(&mut game.g, r, &game.sheet, &pace))
+        response.and_then(|r| group::accept_initial(&mut game.g, r, &game.sheet, &pace, limit))
     {
         game.g["phase"] = json!("paused");
         if reason == "repeated" {

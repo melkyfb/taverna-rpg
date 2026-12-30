@@ -110,9 +110,32 @@ pub(super) async fn recall(
     } else {
         None
     };
+    ranked(p, scope, ids, None).await
+}
+
+pub(super) async fn local(p: &PgPool, game: &Game, id: usize, query: &str) -> Value {
+    let scope = Scope {
+        c: game.c,
+        mock: game.mock,
+        serial: game.g["serial"].as_i64().unwrap(),
+        audience: id as i32,
+        query,
+        key: vec![],
+    };
+    ranked(p, scope, None, turn::place(&game.g).as_str())
+        .await
+        .0
+}
+
+async fn ranked(
+    p: &PgPool,
+    scope: Scope<'_>,
+    ids: Option<Vec<i64>>,
+    place: Option<&str>,
+) -> (Value, &'static str) {
     let mode = if ids.is_some() { "hybrid" } else { "text" };
     let rows:Result<Vec<Value>,_>=query_scalar("with allowed as materialized (
- select id,turn,author,reason,place,body,document from memories where c=$1 and mock=$2 and serial=$3 and audience=$4),
+ select id,turn,author,reason,place,body,document from memories where c=$1 and mock=$2 and serial=$3 and audience=$4 and ($7::text is null or place=$7)),
  terms as (select coalesce(string_agg(quote_literal(word),' | ')::tsquery,plainto_tsquery('portuguese',$5)) as terms from unnest(tsvector_to_array(to_tsvector('portuguese',$5))) as tokens(word)),
  ranked as (select *,case when document @@ terms then ts_rank(document,terms) else 0 end + case when position(lower($5) in lower(body))>0 and $5<>'' then 1 else 0 end as score,
  array_position($6::bigint[],id) sem,row_number() over(order by turn desc,id desc) recent from allowed cross join terms),
@@ -123,7 +146,7 @@ pub(super) async fn recall(
  else left(body,450) end) from combined
  where recent<=2 or sem is not null or score>0
  order by (case when recent<=2 then 1 else 0 end + case when score>0 then 1.0/(10+lex) else 0 end + coalesce(1.0/(10+sem),0)) * case when reason='Autoria' then 1.1 else 1 end desc,turn desc,id desc limit 18")
- .bind(scope.c).bind(scope.mock).bind(scope.serial).bind(scope.audience).bind(scope.query).bind(ids.unwrap_or_default()).fetch_all(p).await;
+ .bind(scope.c).bind(scope.mock).bind(scope.serial).bind(scope.audience).bind(scope.query).bind(ids.unwrap_or_default()).bind(place).fetch_all(p).await;
     let Ok(rows) = rows else {
         return (json!([]), "unavailable");
     };

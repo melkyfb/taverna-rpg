@@ -1634,3 +1634,166 @@ fn pace_expansion_sentence() {
         }
     }
 }
+
+fn group_fixture() -> Value {
+    let mut g = json!({"book":story::sample(false),"child":false,"at":0,"found":[],"turns":[],"action":"","serial":1});
+    progress::init(&mut g, &json!(1));
+    g["book"][4]["cast"] = json!([
+        {"place":0,"name":"Lia","profile":"SEGREDO_A","motive":"PLANO_A"},
+        {"place":0,"name":"Lia","profile":"SEGREDO_B","motive":"PLANO_B"},
+        {"place":0,"name":"Ana"},{"place":1,"name":"Tom"}]);
+    g
+}
+
+#[test]
+fn group_plan() {
+    let g = group_fixture();
+    let text = "Uma luz ilumina a ponte.";
+    for (speakers, count) in [
+        (json!([0]), 1),
+        (json!([0, 1]), 2),
+        (json!([0, 1, 0]), 3),
+        (json!([0, 1, "gm"]), 3),
+        (json!([0, 0]), 0),
+        (json!([0, 1, 2]), 0),
+        (json!([0, 3]), 0),
+        (json!([4]), 0),
+        (json!(["gm"]), 0),
+        (json!([0, "gm", 1]), 0),
+        (json!("Lia"), 0),
+        (json!([0, 1, 0, 1]), 0),
+    ] {
+        for limit in 1..=4 {
+            let mut next = g.clone();
+            let raw =
+                json!({"kind":"look","text":text,"group":{"speakers":speakers,"publicScene":text}});
+            let plan = group::accept_initial(
+                &mut next,
+                raw,
+                &Value::Null,
+                &pace::select(&g, &Value::Null, 2048),
+                limit,
+            )
+            .unwrap();
+            assert_eq!(next["turns"][0]["text"], text);
+            assert_eq!(
+                plan.map_or(0, |p| p.speakers.len()),
+                count.min(limit as usize - 1),
+                "{speakers}"
+            );
+        }
+    }
+}
+
+#[test]
+fn group_privacy() {
+    let mut g = group_fixture();
+    g["action"] = json!("Pergunto aos dois: Quem assinou? Penso em OCULTO.");
+    g["journal"]["objective"] = json!("CADERNO");
+    g["turns"] = json!([{"target":1,"text":"PRIVADO_B"}]);
+    g["present"] = json!(0);
+    let accepted = json!({"at":0,"phase":"ready","turns":[{},{"kind":"look","text":"Chove no cais. Só você nota o sinal."}]});
+    let make = |action: &str, scene: &str| {
+        group::plan(
+            &g,
+            &accepted,
+            &json!({"speakers":[0,1],"publicAction":action,"publicScene":scene}),
+            4,
+        )
+    };
+    for bad in [
+        "OCULTO",
+        "Penso em OCULTO.",
+        "Quem assinou? Penso em OCULTO.",
+        "invenção",
+    ] {
+        assert!(make(bad, "").is_none());
+    }
+    assert!(make("", "Só você nota o sinal.").is_none());
+    let mut plan = make("Quem assinou?", "Chove no cais.").unwrap();
+    let prompt = group::agent_prompt(&g["book"][4]["cast"][0], &json!([]), &plan.context);
+    assert!(prompt.contains("SEGREDO_A") && prompt.contains("Quem assinou?"));
+    for bad in [
+        "SEGREDO_B",
+        "PLANO_A",
+        "OCULTO",
+        "CADERNO",
+        "PRIVADO_B",
+        "sinal",
+    ] {
+        assert!(!prompt.contains(bad));
+    }
+    for bad in [
+        json!({"text":"Oi","gold":1}),
+        json!({"text":"Lia: oi"}),
+        json!({"text":"PLANO_A"}),
+        json!({"text":"Você ganha 10 moedas."}),
+        json!({"text":"x".repeat(1501)}),
+    ] {
+        assert!(plan.push(&g, bad).is_err());
+    }
+    plan.push(&g, json!({"text":"Conheço a letra."})).unwrap();
+    let closing = group::closing_prompt(&plan.context);
+    assert!(closing.contains("Conheço a letra.") && !closing.contains("SEGREDO_A"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn group_privacy_local_recall() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    query("create temporary table memories (id serial,c uuid,mock bool,serial bigint,audience int,turn int,author text,reason text,place text,body text,document tsvector generated always as (to_tsvector('portuguese'::regconfig,body)) stored)").execute(&pool).await.unwrap();
+    let game = scene::Game {
+        g: group_fixture(),
+        c: Id::new_v4(),
+        seq: 1,
+        mock: false,
+        config: Value::Null,
+        sheet: Value::Null,
+    };
+    for (id, place, body) in [
+        (0, "Farol", "LEMBRANCA_A"),
+        (1, "Farol", "LEMBRANCA_B"),
+        (0, "Praça", "DISTANTE"),
+        (-1, "Farol", "CADERNO"),
+    ] {
+        query("insert into memories(c,mock,serial,audience,turn,author,reason,place,body) values($1,false,1,$2,1,'Lia','Autoria',$3,$4)").bind(game.c).bind(id).bind(place).bind(body).execute(&pool).await.unwrap();
+    }
+    let mut next = game.g.clone();
+    let mut plan=group::accept_initial(&mut next,json!({"kind":"look","text":"Chove no cais.","group":{"speakers":[0,1],"publicScene":"Chove no cais."}}),&game.sheet,&pace::select(&game.g,&game.config,2048),4).unwrap().unwrap();
+    let (a, _) = plan.prompt(&pool, &game).await.unwrap();
+    assert!(
+        a.contains("LEMBRANCA_A")
+            && !a.contains("LEMBRANCA_B")
+            && !a.contains("DISTANTE")
+            && !a.contains("CADERNO")
+    );
+    plan.push(&game.g, json!({"text":"A ponte caiu."})).unwrap();
+    let (b, _) = plan.prompt(&pool, &game).await.unwrap();
+    assert!(
+        b.contains("LEMBRANCA_B")
+            && b.contains("A ponte caiu.")
+            && !b.contains("LEMBRANCA_A")
+            && !b.contains("SEGREDO_A")
+    );
+}
+
+#[test]
+fn group_privacy_copied_thought() {
+    let mut g = group_fixture();
+    g["action"] = json!("Penso em ESMERALDA.");
+    g["present"] = json!(0);
+    let accepted = json!({"at":0,"phase":"ready","turns":[{"kind":"look","text":"ESMERALDA brilha na sala."}]});
+    assert!(
+        group::plan(
+            &g,
+            &accepted,
+            &json!({"speakers":[0],"publicScene":"ESMERALDA brilha na sala."}),
+            4
+        )
+        .is_none()
+    );
+}

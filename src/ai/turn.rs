@@ -263,6 +263,14 @@ pub(super) fn prompt_with(
     )
 }
 pub(super) fn safe(g: &Value, s: &str) -> bool {
+    safe_for(g, s, false)
+}
+
+pub(super) fn public_safe(g: &Value, s: &str) -> bool {
+    safe_for(g, s, true)
+}
+
+fn safe_for(g: &Value, s: &str, public: bool) -> bool {
     let normalize = |s: &str| {
         s.split_whitespace()
             .collect::<Vec<_>>()
@@ -302,7 +310,10 @@ pub(super) fn safe(g: &Value, s: &str) -> bool {
         }
     }
     let j = &g["journal"];
-    let gm = g["target"].is_null();
+    if public {
+        hidden.extend([&j["objective"], &j["goal"]]);
+    }
+    let gm = !public && g["target"].is_null();
     if !gm {
         for (i, place) in world(g)["places"].as_array().unwrap().iter().enumerate() {
             if !world::known(g, i) {

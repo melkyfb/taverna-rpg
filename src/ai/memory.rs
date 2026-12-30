@@ -52,6 +52,12 @@ pub fn present(g: &Value) -> Option<Value> {
     let i = g["present"].as_u64()? as usize;
     (candidate(g) == Some(i)).then(|| person(g, i))
 }
+pub(super) fn initial_cast(g: &Value) -> Vec<Value> {
+    if g["action"] == "" && g["turns"].as_array().is_some_and(Vec::is_empty) {
+        return residents(g, &g["at"]).map(|i| person(g, i)).collect();
+    }
+    present_all(g)
+}
 pub fn present_all(g: &Value) -> Vec<Value> {
     if present(g).is_none() {
         return vec![];
