@@ -2021,7 +2021,10 @@ impl GroupApi {
         if talk {
             cmd["kind"] = json!("talk");
             cmd["target"] = json!(0);
-            cmd["text"] = json!("Olá");
+            cmd["text"] = json!("A senha é ESMERALDA");
+        } else if s["phase"] == "ready" {
+            cmd["kind"] = json!("act");
+            cmd["text"] = json!("Observar a ponte");
         }
         assert_eq!(self.state(Some(&cmd)).await["phase"], "running");
         cmd
@@ -2162,6 +2165,24 @@ async fn group_sequence() {
                 .send(answer(json!({"kind":"talk","text":"Olá, viajante."})))
                 .unwrap();
             assert_eq!(api.done().await["turns"][1]["generationCount"], 1);
+            api.start(4, false).await;
+            next_call(&mut rx, "mestre")
+                .await
+                .1
+                .send(answer(narration(json!(0))))
+                .unwrap();
+            next_call(&mut rx, "ator")
+                .await
+                .1
+                .send(answer(json!({"text":"Use ESMERALDA no portão."})))
+                .unwrap();
+            let state = api.done().await;
+            let rejected = &state["turns"][2];
+            assert_eq!(rejected["generationCount"], 2);
+            assert_eq!(rejected["stopReason"], "invalid");
+            assert!(rejected["messages"].is_null() && rejected["audience"].is_null());
+            let leaked:i64=query_scalar("select count(*) from memories where c=$1 and audience in (1,2) and body ilike '%esmeralda%'").bind(api.c).fetch_one(&p).await.unwrap();
+            assert_eq!(leaked, 0);
         }
         assert!(rx.is_empty());
     }
@@ -2314,6 +2335,39 @@ async fn group_quota() {
     );
     assert!(turns.iter().any(|t| t["stopReason"] == "quota"));
     assert!(rx.is_empty());
+    p.close().await;
+    query(&format!("drop schema {schema} cascade"))
+        .execute(&db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_DATABASE_URL"]
+async fn group_quota_clip() {
+    let (db, p, schema) = scene_db().await;
+    let (mut cfg, mut rx) = scene_server().await;
+    cfg.scene_budget = 4;
+    let cfg = Arc::new(cfg);
+    // The first player authorizes two. The second authorizes four with only two remaining.
+    for (limit, reason) in [(2, Value::Null), (4, json!("quota"))] {
+        let api = GroupApi::new(&p, cfg.clone()).await;
+        api.start(limit, false).await;
+        next_call(&mut rx, "mestre")
+            .await
+            .1
+            .send(answer(narration(json!(0))))
+            .unwrap();
+        next_call(&mut rx, "ator")
+            .await
+            .1
+            .send(answer(json!({"text":"Tenha cuidado."})))
+            .unwrap();
+        let s = api.done().await;
+        assert_eq!(s["turns"][0]["generationCount"], 2);
+        assert_eq!(s["turns"][0]["stopReason"], reason);
+        assert!(rx.is_empty());
+    }
     p.close().await;
     query(&format!("drop schema {schema} cascade"))
         .execute(&db)

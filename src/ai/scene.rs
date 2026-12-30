@@ -312,7 +312,7 @@ async fn send(
     }
     if query_scalar::<_,bool>("select exists(select 1 from rolls where c=$1 and revealed_at is null) or exists(select 1 from dossiers where c=$1 and state='running' and expires>clock_timestamp())").bind(c).fetch_one(&mut *t).await.map_err(private)?{return Err(BAD)}
     let before = game.g["turns"].as_array().unwrap().len();
-    let mut limit = if matches!(a.kind.as_str(), "open" | "act")
+    let authorized = if matches!(a.kind.as_str(), "open" | "act")
         && a.target.is_none()
         && game.group_available(&cfg)
     {
@@ -320,6 +320,7 @@ async fn send(
     } else {
         1
     };
+    let mut limit = authorized;
     let mut run = game.transition(&a)?;
     let token = Id::new_v4();
     if run && !game.mock {
@@ -349,7 +350,11 @@ async fn send(
     t.commit().await.map_err(private)?;
     if run {
         tokio::spawn(async move {
-            let _ = resolve(p, who, game, token, cfg, a.embed, limit).await;
+            let budget = Budget {
+                limit,
+                quota_limited: limit < authorized,
+            };
+            let _ = resolve(p, who, game, token, cfg, a.embed, budget).await;
         });
     }
     Ok(out)
@@ -385,6 +390,11 @@ pub(super) async fn generate(
     a.text.and_then(|x| parse_scene(&x)).ok_or("malformed")
 }
 
+struct Budget {
+    limit: u8,
+    quota_limited: bool,
+}
+
 async fn resolve(
     p: PgPool,
     who: Id,
@@ -392,8 +402,9 @@ async fn resolve(
     token: Id,
     cfg: Provider,
     embed: bool,
-    limit: u8,
+    budget: Budget,
 ) -> Result<(), S> {
+    let limit = budget.limit;
     let worker = Worker {
         p: &p,
         who,
@@ -478,6 +489,9 @@ async fn resolve(
                     break;
                 }
                 result.messages = plan.context.messages.clone();
+            }
+            if budget.quota_limited && plan.clipped && result.stop_reason.is_none() {
+                result.stop_reason = Some("quota".into());
             }
         }
         group::attach(latest(&mut game.g), &result);
